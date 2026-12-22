@@ -1,0 +1,6 @@
+profile,general,business,finance,hr,legal,code,kv_tokens_per_group
+bf16-eager8,23,29,10,5,7,7,47981
+bf16-graph,22,29,9,7,7,6,33938
+bf16-decode,24,29,9,7,7,6,41740
+bf16-eager16,23,28,9,6,7,6,47981
+fp8-tp2-dp2,20,31,12,6,7,6,344628

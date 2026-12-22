@@ -61,6 +61,7 @@ type runtimeConfig struct {
 	routes map[string]route
 }
 type request struct {
+	Native bool   `json:"-"`
 	Model  string `json:"model"`
 	Stream bool   `json:"stream"`
 	Raw    []byte `json:"-"`

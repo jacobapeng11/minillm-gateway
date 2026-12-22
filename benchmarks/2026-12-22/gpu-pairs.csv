@@ -1,0 +1,7 @@
+model,layout,trial,done,submitted,short_first_p95_s,long_end_p95_s,overall_end_p95_s,output_tps
+qwen38,pcie-before,1,45,45,118.51,118.73,123.09,35.07
+qwen38,nvlink-after,1,45,45,98.03,105.04,104.90,41.12
+qwen38,nvlink-after,2,45,45,35.70,42.72,42.58,101.06
+qwen4,pcie-before,1,45,45,49.05,91.46,89.48,47.23
+qwen4,pcie-after,1,45,45,83.76,83.16,86.89,48.74
+qwen4,pcie-after,2,45,45,31.35,84.39,82.54,51.18

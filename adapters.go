@@ -15,6 +15,7 @@ import (
 const maxResponse = 16 << 20
 
 var errReply = errors.New("invalid reply")
+var errCleanSSEEnd = errors.New("end of SSE records")
 
 func readJSON(reader io.Reader) ([]byte, error) {
 	b, err := io.ReadAll(io.LimitReader(reader, maxResponse+1))
@@ -50,6 +51,9 @@ func events(r io.Reader, fn func([]byte) (bool, error)) error {
 	}
 	if sc.Err() != nil {
 		return sc.Err()
+	}
+	if len(record) == 0 {
+		return errCleanSSEEnd
 	}
 	return io.ErrUnexpectedEOF
 }
@@ -103,16 +107,24 @@ func (openAI) relay(res *http.Response, w *sink, in request) error {
 
 type gemini struct{}
 type obj = map[string]any
-type textPart struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
-}
 type gemInput struct {
-	Model    string `json:"model"`
-	Messages []struct {
-		Role    string          `json:"role"`
-		Content json.RawMessage `json:"content"`
-	} `json:"messages"`
+	Model    string
+	Messages []gemMessage
+	Tools    []gemTool
+	Choice   json.RawMessage `json:"tool_choice"`
+	Parallel *bool           `json:"parallel_tool_calls"`
+	Stop     json.RawMessage
+	Seed     *int
+	TopK     *int   `json:"top_k"`
+	Effort   string `json:"reasoning_effort"`
+	Format   struct {
+		Type   string
+		Schema struct {
+			Name, Description string
+			Strict            bool
+			Schema            json.RawMessage
+		} `json:"json_schema"`
+	} `json:"response_format"`
 	Max           int      `json:"max_tokens"`
 	MaxCompletion int      `json:"max_completion_tokens"`
 	Temperature   *float64 `json:"temperature"`
@@ -148,57 +160,25 @@ func parseGem(in request) (gemInput, error) {
 	return g, nil
 }
 func (gemini) build(in request, r route) (string, []byte, error) {
+	method := "generateContent"
+	if in.Stream {
+		method = "streamGenerateContent?alt=sse"
+	}
+	path := "/models/" + in.Model + ":" + method
+	if in.Native {
+		return path, in.Raw, nil
+	}
 	g, e := parseGem(in)
 	if e != nil {
 		return "", nil, e
 	}
 	body, params := obj{}, obj{}
-	var contents []obj
-	var system []obj
-	for _, m := range g.Messages {
-		role := m.Role
-		if role == "assistant" {
-			role = "model"
-		} else if role != "system" && role != "user" {
-			return "", nil, errors.New("unsupported_role")
-		}
-		var text string
-		var parts []obj
-		if json.Unmarshal(m.Content, &text) == nil {
-			if text == "" {
-				return "", nil, errors.New("empty_message")
-			}
-			parts = []obj{{"text": text}}
-		} else {
-			var items []textPart
-			dec := json.NewDecoder(bytes.NewReader(m.Content))
-			dec.DisallowUnknownFields()
-			if dec.Decode(&items) != nil || len(items) == 0 {
-				return "", nil, errors.New("invalid_content")
-			}
-			for _, p := range items {
-				if p.Type != "text" || p.Text == "" {
-					return "", nil, errors.New("text_only")
-				}
-				parts = append(parts, obj{"text": p.Text})
-			}
-		}
-		if role == "system" {
-			if len(contents) != 0 {
-				return "", nil, errors.New("system_must_be_first")
-			}
-			system = append(system, parts...)
-		} else {
-			contents = append(contents, obj{"role": role, "parts": parts})
-		}
+	if err := conversation(g, body); err != nil {
+		return "", nil, err
 	}
-	if len(contents) == 0 {
-		return "", nil, errors.New("empty_conversation")
+	if err := options(g, body, params); err != nil {
+		return "", nil, err
 	}
-	if len(system) > 0 {
-		body["systemInstruction"] = obj{"parts": system}
-	}
-	body["contents"] = contents
 	if g.Temperature != nil {
 		params["temperature"] = *g.Temperature
 	}
@@ -211,12 +191,8 @@ func (gemini) build(in request, r route) (string, []byte, error) {
 	if len(params) > 0 {
 		body["generationConfig"] = params
 	}
-	method := "generateContent"
-	if in.Stream {
-		method = "streamGenerateContent?alt=sse"
-	}
 	b, e := json.Marshal(body)
-	return "/models/" + in.Model + ":" + method, b, e
+	return path, b, e
 }
 
 type gemReply struct {
@@ -226,7 +202,11 @@ type gemReply struct {
 			Parts []struct {
 				Text         string
 				Thought      bool
-				FunctionCall any
+				FunctionCall *struct {
+					Name string
+					Args json.RawMessage
+				}
+				ThoughtSignature string
 			}
 		}
 		FinishReason string
@@ -235,7 +215,7 @@ type gemReply struct {
 	UsageMetadata  *struct{ PromptTokenCount, CandidatesTokenCount, ThoughtsTokenCount, TotalTokenCount int }
 }
 
-func decodeGem(b []byte) (text, reason string, usage obj, err error) {
+func decodeGem(b []byte, calls *[]obj, id string) (text, reason string, usage obj, err error) {
 	var r gemReply
 	if json.Unmarshal(b, &r) != nil || r.Error != nil || len(r.Candidates) > 1 {
 		return "", "", nil, errReply
@@ -257,8 +237,22 @@ func decodeGem(b []byte) (text, reason string, usage obj, err error) {
 	}
 	c := r.Candidates[0]
 	for _, part := range c.Content.Parts {
-		if part.FunctionCall != nil {
-			return "", "", nil, errReply
+		if f := part.FunctionCall; f != nil {
+			if f.Name == "" {
+				return "", "", nil, errReply
+			}
+			args := string(f.Args)
+			if args == "" || args == "null" {
+				args = "{}"
+			}
+			if !strings.HasPrefix(strings.TrimSpace(args), "{") {
+				return "", "", nil, errReply
+			}
+			call := obj{"type": "function", "id": fmt.Sprintf("call_%s_%d", id, len(*calls)), "function": obj{"name": f.Name, "arguments": args}}
+			if part.ThoughtSignature != "" {
+				call["extra_content"] = obj{"google": obj{"thought_signature": part.ThoughtSignature}}
+			}
+			*calls = append(*calls, call)
 		}
 		if !part.Thought {
 			text += part.Text
@@ -268,6 +262,9 @@ func decodeGem(b []byte) (text, reason string, usage obj, err error) {
 	case "":
 	case "STOP":
 		reason = "stop"
+		if len(*calls) > 0 {
+			reason = "tool_calls"
+		}
 	case "MAX_TOKENS":
 		reason = "length"
 	case "SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII":
@@ -278,8 +275,18 @@ func decodeGem(b []byte) (text, reason string, usage obj, err error) {
 	return
 }
 func (gemini) relay(res *http.Response, w *sink, in request) error {
-	g, err := parseGem(in)
-	if err != nil {
+	if in.Native {
+		return relayNative(res, w, in.Stream)
+	}
+	var calls []obj
+	// Avoid materializing all input media a second time on the response path.
+	var g struct {
+		Parallel      *bool `json:"parallel_tool_calls"`
+		StreamOptions struct {
+			Usage bool `json:"include_usage"`
+		} `json:"stream_options"`
+	}
+	if err := json.Unmarshal(in.Raw, &g); err != nil {
 		return err
 	}
 	created := time.Now().Unix()
@@ -310,24 +317,47 @@ func (gemini) relay(res *http.Response, w *sink, in request) error {
 		if e != nil {
 			return e
 		}
-		text, reason, usage, e := decodeGem(b)
+		text, reason, usage, e := decodeGem(b, &calls, w.ID)
 		if e != nil || reason == "" || text == "" && reason == "stop" {
 			return errReply
 		}
-		return frame(obj{"index": 0, "message": obj{"role": "assistant", "content": text}, "finish_reason": reason}, usage, text != "")
+		msg := obj{"role": "assistant", "content": text}
+		if len(calls) > 0 {
+			msg["tool_calls"] = calls
+			if text == "" {
+				msg["content"] = nil
+			}
+		}
+		if g.Parallel != nil && !*g.Parallel && len(calls) > 1 {
+			return errReply
+		}
+		return frame(obj{"index": 0, "message": msg, "finish_reason": reason}, usage, text != "" || len(calls) > 0)
 	}
 	first := true
 	var tokens obj
 	return events(res.Body, func(b []byte) (bool, error) {
-		text, reason, usage, e := decodeGem(b)
+		start := len(calls)
+		text, reason, usage, e := decodeGem(b, &calls, w.ID)
+		if g.Parallel != nil && !*g.Parallel && len(calls) > 1 {
+			return false, errReply
+		}
 		if e != nil {
 			return false, e
 		}
 		if usage != nil {
 			tokens = usage
 		}
-		if text != "" {
-			d := obj{"content": text}
+		if text != "" || len(calls) > start {
+			d := obj{}
+			if text != "" {
+				d["content"] = text
+			}
+			if len(calls) > start {
+				for i := start; i < len(calls); i++ {
+					calls[i]["index"] = i
+				}
+				d["tool_calls"] = calls[start:]
+			}
 			if first {
 				d["role"] = "assistant"
 				first = false

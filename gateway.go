@@ -104,9 +104,15 @@ func (s *service) ServeHTTP(out http.ResponseWriter, req *http.Request) {
 	}
 	out.Header().Set("X-Request-ID", id)
 	w := &sink{out, &event{ID: id}, time.Now()}
+	native := strings.HasPrefix(req.URL.Path, "/v1beta/models/")
 	h, ok := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer ")
+	ok = ok && len(req.Header.Values("Authorization")) == 1
+	if native && len(req.Header.Values("X-Goog-Api-Key")) > 0 {
+		h = req.Header.Get("X-Goog-Api-Key")
+		ok = len(req.Header.Values("X-Goog-Api-Key")) == 1 && len(req.Header.Values("Authorization")) == 0
+	}
 	user, found := cfg.keys[sha256.Sum256([]byte(h))]
-	if !ok || !found || len(req.Header.Values("Authorization")) != 1 {
+	if !ok || !found {
 		w.fail(401, "invalid_api_key")
 		return
 	}
@@ -123,7 +129,7 @@ func (s *service) ServeHTTP(out http.ResponseWriter, req *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data})
 		return
 	}
-	if req.Method != "POST" || req.URL.Path != "/v1/chat/completions" {
+	if req.Method != "POST" || (!native && req.URL.Path != "/v1/chat/completions") {
 		w.fail(404, "unknown_operation")
 		return
 	}
@@ -175,13 +181,23 @@ func (s *service) ServeHTTP(out http.ResponseWriter, req *http.Request) {
 	}
 	w.ReadMS = time.Since(w.start).Milliseconds()
 	w.Body = len(data)
-	in := request{Raw: data}
-	if err = json.Unmarshal(data, &in); err != nil || in.Model == "" {
+	in := request{Raw: data, Native: native}
+	if native {
+		model, op, _ := strings.Cut(strings.TrimPrefix(req.URL.Path, "/v1beta/models/"), ":")
+		in.Stream = op == "streamGenerateContent"
+		if !safeName.MatchString(model) || (!in.Stream && op != "generateContent") ||
+			(req.URL.RawQuery != "" && !(in.Stream && req.URL.RawQuery == "alt=sse")) ||
+			!json.Valid(data) || bytes.TrimSpace(data)[0] != '{' {
+			w.fail(400, "invalid_native_request")
+			return
+		}
+		in.Model = model
+	} else if err = json.Unmarshal(data, &in); err != nil || in.Model == "" {
 		w.fail(400, "invalid_request")
 		return
 	}
 	r, ok := cfg.routes[in.Model]
-	if !ok {
+	if !ok || (native && r.conf.Adapter != "gemini") {
 		w.fail(404, "model_not_found")
 		return
 	}
@@ -253,6 +269,12 @@ func (s *service) ServeHTTP(out http.ResponseWriter, req *http.Request) {
 		switch status {
 		case 429:
 			code = "upstream_limit"
+			if r.conf.Adapter == "gemini" {
+				var v struct{ Error struct{ Code string } }
+				if json.NewDecoder(io.LimitReader(res.Body, 8192)).Decode(&v) == nil && v.Error.Code == "insufficient_quota" {
+					code = "insufficient_quota"
+				}
+			}
 			if v := res.Header.Get("Retry-After"); v != "" {
 				w.Header().Set("Retry-After", v)
 			}

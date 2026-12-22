@@ -1,0 +1,9 @@
+domain,profile,input_tokens,queue_ms,first_s,end_s,matched,ordered,no_draft,done
+legal,dual-d,103677,255.5,28.706,29.159,3,1,1,1
+legal,dual-d,103386,257.4,14.781,25.609,3,1,1,1
+legal,dual-mix,103678,254.9,27.94,28.391,3,1,1,1
+legal,dual-mix,103458,252.5,14.295,24.902,3,1,1,1
+finance,dual-mix,62396,166.3,8.786,16.594,3,1,1,1
+finance,dual-mix,62396,171.8,16.473,16.904,3,1,1,1
+finance,dual-d,62222,229.0,16.621,17.153,3,1,1,1
+finance,dual-d,62397,168.3,9.212,16.854,3,1,1,1

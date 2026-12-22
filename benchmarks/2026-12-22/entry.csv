@@ -1,0 +1,3 @@
+path,input_tokens,status,first_s,end_s,done,correct,same_alias
+direct,103386,200,13.68,14.126,1,1,1
+gateway,103678,200,14.245,14.686,1,1,1

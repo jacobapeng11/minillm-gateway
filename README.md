@@ -1,6 +1,20 @@
 # MiniLLM Gateway
 
-一个轻量 Go 模型网关。应用用同一套 OpenAI Chat Completions 接口访问本地推理服务与 Gemini 原生文本接口。一个进程、一份 YAML，无数据库依赖。
+用同一套 OpenAI Chat Completions 接口访问本地推理服务与 Gemini，也可以直接使用 Gemini 原生生成接口。Go 编写，一个进程、一份 YAML，无数据库依赖。
+
+## 为什么我手搓了这个网关
+
+我负责深信服智能体广场。财务要核对关账台账，法务要找出多版合同里最终签署的条款，人资也有材料必须留在内网。另一边，部分应用又需要接入外部定制模型。当时我们在用的算力网关还没覆盖这个组合，我手里的卡也很杂，从 T4、RTX 8000 到 A40、4080 和 4090 系列都有。
+
+我给自己出了道题。**如果 50 位同事同时点发送，怎样让看合同的人有进度，也让只问一句的人少等一会儿？**
+
+一次 45 人突发测试给了我教训。把长文运行位从 4 个加到 8 个，只多完成了 4 条请求，短问答首字 P95 却从 1.65 秒涨到了 21.52 秒。后来我把入口和调度分开，按卡组实测选引擎、量化和并发。50 人是设计目标，新配置还没有完成 50 请求同时到达的验收。
+
+**[读我的部署复盘](docs/field-notes.md)** · [看架构与卡组分工](docs/architecture.md) · [下载实验数据、运行复测](benchmarks/README.md)
+
+这是个人工程实践，数据来自特定硬件与合成负载。公开仓库提供网关、脱敏的现场设计和评测工具。GPU 调度器、推理服务与监控需要独立部署。
+
+## 请求怎么走
 
 ```text
 OpenAI client → TLS reverse proxy → gateway on loopback
@@ -56,13 +70,25 @@ curl -N http://127.0.0.1:8020/v1/chat/completions \
 | 适配器 | 请求 | 响应 |
 |---|---|---|
 | openai | 原始 JSON，支持上游已有的工具与推理参数 | 普通 Chat Completions JSON，或以 [DONE] 正常结束的 SSE |
-| gemini | 单候选多轮文本，开头的 system、user 和 assistant，temperature、top_p、max_tokens 或 max_completion_tokens | 可见文本、结束原因、可用时的 token 用量和 SSE 增量 |
+| gemini 兼容接口 | 单候选多轮对话，图片、音频、文件、函数工具和工具结果，JSON Schema、采样参数、输出上限和思考档位 | 可见文本、tool_calls、签名、结束原因、可用时的 token 用量和 SSE 增量 |
+| Gemini 原生生成接口 | 按原生格式转发 contents、tools、generationConfig 等请求字段 | 保留原生 JSON 或 SSE 的候选、工具、签名、安全及引用信息 |
 
-Gemini 的图片、工具及未知选项会被拒绝。上游中断时不伪造正常结束事件。客户端应检查完成标记，区分主动作废、排队拒绝和流中断。
+### Gemini 调用方式
+
+兼容入口使用 `POST /v1/chat/completions`。将图像放入 user 的 content 数组，传入 `{"type":"image_url","image_url":{"url":"data:image/png;base64,..."}}`。推荐内联数据。HTTPS 图片链接仅转交给服务商解析，网关不下载链接，服务商可能不支持该网址。音频用 `input_audio`，PDF 和视频用 `file.file_data` 的 data URI。请求体上限包括 Base64 和 JSON 开销。
+
+自定义工具使用 `tools[].type=function` 和 `tool_choice`。客户端先汇总流式 tool_calls 的各个 index，保留 id、function 以及 `extra_content.google.thought_signature`，把完整 assistant 消息和对应 tool_call_id 的 tool 消息一并回传。业务程序负责鉴权、参数校验与执行。接口会转交参数 Schema，供应商的严格约束语义可能和 OpenAI 不同。请在业务端再次校验返回值。
+
+如需原生多模态、搜索、代码执行、思考设置或完整响应字段，请使用以下路径。请求体按服务商的 GenerateContent 格式发送，实际可用项由所选模型和供应商账户决定。
+
+- `POST /v1beta/models/{model}:generateContent`
+- `POST /v1beta/models/{model}:streamGenerateContent?alt=sse`
+
+原生接口沿用已发布的 Gemini 模型、应用授权、流式开关和并发限制。通过 Authorization Bearer 或 x-goog-api-key 二选一传入网关密钥。禁止通过 URL 传密钥。原生接口保持 SSE 格式，结束时不追加 OpenAI 的 [DONE]。兼容接口拒绝不认识的请求字段。上游中断时不伪造正常结束事件。客户端应检查完成标记，区分主动作废、排队拒绝和流中断。
 
 ## 运维边界
 
-网关只绑定回环地址。同机进程可以访问未认证的 `/healthz` 和 `/metrics`。对外仅开放两个业务路径，使用 TLS、来源限制和可信的反向代理。代理应重写 X-Request-ID、关闭响应缓冲和重复提交，并使超时覆盖实际排队与首字时间。日志以 JSON 输出，请求事件包含通道、阶段、用时与状态，省略正文和密钥。首字计时从收到请求开始计算。
+网关只绑定回环地址。同机进程可以访问未认证的 `/healthz` 和 `/metrics`。对外仅开放需要的业务路径，使用 TLS、来源限制和可信的反向代理。代理应重写 X-Request-ID、关闭响应缓冲和重复提交，并使超时覆盖实际排队与首字时间。日志以 JSON 输出，请求事件包含通道、阶段、用时与状态，省略正文和密钥。首字计时从收到请求开始计算。
 
 外部模型会收到应用提交的全部上下文。为内部业务和公开资料应用分配不同密钥，客户端切换通道时清空不适合外发的历史。用密钥白名单控制模型访问，应用负责数据分类。
 

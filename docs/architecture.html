@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MiniLLM Gateway · 异构推理部署图</title>
+<style>
+:root{--paper:#f8fafc;--ink:#1f2937;--muted:#4f5d75;--rule:#bfc0c0;--accent:#1677ff;--link:#2e5aa8;--sans:Geist,"PingFang SC","Microsoft YaHei",sans-serif;--mono:"Geist Mono",ui-monospace,monospace}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.65 var(--sans)}
+main{margin:0 auto;padding:36px 24px 32px;max-width:1190px}header{border-top:3px solid var(--ink);padding-top:16px}
+small{font:600 13px var(--mono);letter-spacing:.07em;color:var(--link)}
+h1{font:400 clamp(24px,3.3vw,38px)/1.35 "Instrument Serif","Noto Serif SC","Songti SC",SimSun,serif;margin:10px 0}
+p{margin:7px 0;color:var(--muted)}figure{margin:24px 0 0;overflow:auto}
+svg{display:block;width:100%;min-width:850px;font-family:var(--sans)}
+text{fill:var(--ink);font-size:17px;font-weight:600;text-anchor:middle}
+.note,.cap{font-weight:400;font-size:14px;fill:var(--muted)}.cap{font-size:15px}
+.route{fill:none;stroke:var(--muted);stroke-width:1.7;marker-end:url(#edge)}
+.bound{fill:none;stroke:#94a3b8;stroke-width:1.3;stroke-dasharray:6 5}
+.box{fill:white;stroke:var(--rule);stroke-width:1.25}
+.local{fill:#eaf1ff;stroke:var(--accent);stroke-width:1.6}
+.label{fill:var(--link);font-size:14px;font-weight:600}
+figcaption{font-size:14px;margin-top:6px;color:var(--muted)}
+footer{display:grid;grid-template-columns:repeat(3,1fr);gap:26px;margin-top:30px}
+section{border-top:1px solid var(--rule);padding-top:12px}h2{margin:0;font-size:17px}
+section p{font-size:15px}b{color:var(--ink)}
+@media(max-width:720px){footer{grid-template-columns:1fr}main{padding:20px 14px}}
+@media print{@page{size:landscape;margin:10mm}main{padding:0}svg{min-width:0}figure{margin:0}footer{margin-top:8px}body{print-color-adjust:exact}}
+</style>
+</head>
+<body>
+<main>
+<header><small>MINILLM GATEWAY　 /　 2026-12-22</small>
+<h1>同一套入口，两条有明确权限边界的推理路径</h1>
+<p>员工应用默认使用本地别名。只有获准的应用明确选择外部模型时，请求才会离开内网。</p></header>
+<figure>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 505" role="img" aria-labelledby="gateway-title gateway-desc">
+<title id="gateway-title">轻量网关与本地异构推理架构</title>
+<desc id="gateway-desc">网关按应用权限分发请求，本地调度器将请求送往短文、长文或专用副本，外部模型只接收授权选择的请求，越权请求在出口前终止。</desc>
+<defs>
+<marker id="edge" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M1 1 8 4.5 1 8" stroke="#4f5d75" fill="none" stroke-width="1.3"/></marker>
+</defs>
+<rect class="bound" x="4" y="20" width="792" height="471" rx="15"/>
+<rect class="bound" x="829" y="20" width="267" height="471" rx="15"/>
+<path fill="#f8fafc" d="M26 8h158v24H26zM850 8h138v24H850z"/>
+<text class="label" x="105" y="25">企业内网 · 应用与推理</text><text class="label" x="919" y="25">外部模型服务商</text>
+<path class="route" d="M215 110H303"/>
+<path class="route" d="M525 110H865"/>
+<path class="route" d="M414 157V231"/>
+<path class="route" d="M125 148V262Q125 270 133 270H293"/>
+<path class="route" d="M490 157V186Q490 194 498 194H669Q677 194 677 202V234"/>
+<path class="route" d="M414 309V376"/>
+<path class="route" d="M349 309V336Q349 344 341 344H153Q145 344 145 352V376"/>
+<path class="route" d="M480 309V336Q480 344 488 344H664Q672 344 672 352V376"/>
+<path d="M525 137H766M766 128V146" fill="none" stroke="#4f5d75" stroke-width="2" stroke-dasharray="5 4"/>
+<path d="M766 128V146" stroke="#1f2937" stroke-width="3"/>
+<text class="note" x="259" y="96">统一入口</text>
+<text class="label" x="658" y="93">已授权且选定外部模型</text>
+<text class="note" x="651" y="160">未授权即拒绝</text>
+<text class="note" x="355" y="199">本地别名</text><text class="note" x="214" y="258">原有本地入口</text>
+<text class="note" x="587" y="216">状态与耗时</text>
+<rect x="35" y="72" width="180" height="76" rx="38" fill="#e8edf4"/>
+<text x="125" y="105">员工应用</text><text class="note" x="125" y="129">反向代理 · 来源限制</text>
+<rect class="local" x="303" y="63" width="222" height="94" rx="12"/>
+<text x="414" y="102">MiniLLM Gateway</text><text class="cap" x="414" y="129">鉴权 · 模型许可 · 协议</text>
+<rect class="box" x="865" y="72" width="195" height="76" rx="10"/>
+<text x="962" y="105">Gemini</text><text class="note" x="962" y="129">原生生成 · 流式输出</text>
+<rect class="box" x="293" y="231" width="242" height="78" rx="10"/>
+<text x="414" y="261">现场调度器</text><text class="cap" x="414" y="286">能力 · token 预算 · 健康</text>
+<rect class="box" x="588" y="234" width="178" height="72" rx="10"/>
+<text x="677" y="264">请求指标</text><text class="note" x="677" y="286">省略密钥与正文</text>
+<rect class="box" x="31" y="376" width="228" height="91" rx="9"/>
+<text x="145" y="405">短文 · 上限 20 条</text><text class="cap" x="145" y="431">RTX 8000 为主</text><text class="note" x="145" y="452">vLLM · TP2</text>
+<rect class="local" x="284" y="376" width="260" height="91" rx="9"/>
+<text x="414" y="405">长文 · 共享 12 / 9 / 8 条</text><text class="cap" x="414" y="431">4090 系列 · 4080 · T4</text><text class="note" x="414" y="452">受保护请求优先双 A40</text>
+<rect class="box" x="570" y="376" width="204" height="91" rx="9"/>
+<text x="672" y="405">专用 · 4 槽</text><text class="cap" x="672" y="431">图片等能力</text><text class="note" x="672" y="452">独立 Qwen4</text>
+<path d="M866 240H1059" stroke="#bfc0c0"/>
+<text class="label" x="962" y="275">出网规则</text>
+<text class="cap" x="962" y="310">应用单独授权</text>
+<text class="cap" x="962" y="338">服务商凭据独立保存</text>
+<text class="cap" x="962" y="366">本地拥塞不触发外发</text>
+</svg>
+<figcaption>图中蓝框突出应用入口和长文队列。现有本地入口保留自己的鉴权。现场调度器、推理引擎及监控独立部署。</figcaption>
+</figure>
+<footer><section><h2>分流依据</h2><p>先匹配任务能力，再看输入与输出总预算。文本池有 <b>13 个副本</b>，图片通道另计。</p></section>
+<section><h2>长文预算</h2><p>预算在 65,472 token 以内时最多 <b>12 条</b>。T4 退出后最多 9 条，接近 128K 时最多 8 条。三档共用资源。</p></section>
+<section><h2>容量边界</h2><p>长文等待 6 条，含 2 个超长文预留位。<b>50 人同时发起</b>仍需单独压测，运行位数不能代替体验验收。</p></section></footer>
+</main>
+</body>
+</html>

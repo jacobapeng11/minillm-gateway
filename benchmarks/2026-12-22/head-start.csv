@@ -1,0 +1,4 @@
+group,input_tokens,first_before_s,first_after_s,end_before_s,end_after_s,matched,possible
+hr,21958,35.24,8.60,36.62,36.19,3,3
+finance,62402,34.73,35.17,36.51,36.51,3,3
+legal,103679,25.40,25.70,27.48,27.75,3,3
