@@ -203,7 +203,8 @@ class Scheduler:
 
     async def route(self, request):
         try:
-            payload = json.loads(await request.read())
+            body = await request.read()
+            payload = json.loads(body)
             output = validate(payload, self.cfg["default_output"])
         except (ValueError, UnicodeError, RecursionError):
             return error(400, "invalid_request_error", "Invalid messages, template, stream or output limit")
@@ -226,6 +227,11 @@ class Scheduler:
                 groups.setdefault(group, []).append(node)
         if not groups:
             return error(503, "upstream_unavailable", "No compatible replica is healthy")
+        routing = self.cfg["scheduling"]
+        if (routing["enabled"] and not features and len(body) > routing["tokenize_grace_bytes"]
+                and routing["tokenize_grace_s"]):
+            await asyncio.sleep(routing["tokenize_grace_s"])
+        del body
         counts = await asyncio.gather(*(self.count_group(g, payload, media) for g in groups.values()))
         by_node = {n: count for g, count in zip(groups.values(), counts) if count is not None for n in g}
         if not by_node:
@@ -258,7 +264,7 @@ class Scheduler:
             return error(503, "upstream_unavailable", "No healthy replica can serve this tier")
         start = time.monotonic()
         try:
-            async with self.pool.acquire(lane, reserve, guarded, usable) as node:
+            async with self.pool.acquire(lane, reserve, guarded, usable, lookup=lookup) as node:
                 waited = time.monotonic() - start
                 return await self.forward(request, node, payload, lane, reserve, waited)
         except QueueUnavailable:

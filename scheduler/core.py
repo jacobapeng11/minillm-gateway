@@ -33,6 +33,11 @@ class Node:
     tokenizer_group: str = ""
     capabilities: tuple[str, ...] = ("text",)
     lookup_only: bool = False
+    interactive: bool = False
+    shared: bool = False
+    fast_lookup: bool = False
+    upper_mid_start: int = 0
+    pending_protected: int = 0
     guarded_weight: float | None = None
     effort_map: dict = field(default_factory=dict)
     disable_thinking: bool = False
@@ -60,6 +65,7 @@ class Node:
         short_max = self.guarded_short_max_tokens if guarded and self.guarded_short_max_tokens else self.short_max_tokens
         return (self.healthy and self.min_request_tokens <= tokens <= min(self.context, self.budget) and lane_limit > 0
                 and (not guarded or self.allow_guarded)
+                and (lane != "short" or not self.shared or guarded)
                 and (lane != "short" or short_max is None or tokens <= short_max)
                 and (lane not in LONG or self.large_limit > 0))
 
@@ -70,6 +76,14 @@ class Node:
     def eligible(self, lane, tokens, guarded=False):
         if not self.supports(lane, tokens, guarded):
             return False
+        if self.shared:
+            if lane in LONG and self.active["short"]:
+                return False
+            if lane == "short":
+                if self.large_active or self.pending_protected:
+                    return False
+                if self.active["short"] >= self.short_limit - 1 and tokens < self.upper_mid_start:
+                    return False
         if sum(self.active.values()) >= self.limit or self.tokens + tokens > self.budget:
             return False
         if lane == "short" and self.short_limit is not None and self.active[lane] >= self.short_limit:
@@ -96,6 +110,14 @@ class Ticket:
     queued_at: float = field(default_factory=time.monotonic)
     deferred: bool = False
     allowed: frozenset = field(default_factory=frozenset)
+    prefer_lookup: bool = False
+    revisit_at: float | None = None
+    timer: asyncio.TimerHandle | None = None
+
+    def cancel_timer(self):
+        if self.timer is not None:
+            self.timer.cancel()
+            self.timer = None
 
 
 class QueueUnavailable(Exception):
@@ -105,6 +127,13 @@ class QueueUnavailable(Exception):
 class Pool:
     def __init__(self, settings):
         self.nodes = [Node(**item) for item in settings["nodes"]]
+        self.scheduling = settings.get("scheduling", {"enabled": False})
+        self.tuned = self.scheduling["enabled"]
+        for n in self.nodes:
+            if not self.tuned:
+                n.interactive = n.shared = n.fast_lookup = False
+            elif n.shared:
+                n.upper_mid_start = self.scheduling["upper_mid_start"]
         self.limit = settings["limit"]
         self.limits = settings["lane_limits"]
         self.context_limit = settings["context_limit"]
@@ -131,16 +160,64 @@ class Pool:
         self.long_events = {band: Counter() for band in ("long_mid", "long_deep")}
         self.long_active = Counter()
 
-    def dispatch(self):
-        # Stable within a class. A long-band reservation must never preempt short priority.
-        def priority(ticket):
-            if self.prioritize_short and ticket.lane == "short":
-                return (0, ticket.tokens)
-            if self.very_long_wait_reserve and self.very_long(ticket.lane, ticket.tokens):
-                return (1, 0)
-            return (2, 0)
+    def priority(self, ticket, now):
+        if self.prioritize_short and ticket.lane == "short":
+            return (0, ticket.tokens)
+        deep = self.very_long(ticket.lane, ticket.tokens)
+        if self.tuned and ticket.lane in LONG and (ticket.guarded or deep):
+            # An older deep document retains its place beyond the bounded lead.
+            aged = now - ticket.queued_at > self.scheduling["slow_after_s"]
+            lead = self.scheduling["guarded_lead_s"] if aged and not deep else 0
+            return (1, ticket.queued_at - lead)
+        if self.very_long_wait_reserve and deep:
+            return (1, 0)
+        return (2, 0)
 
-        for ticket in sorted(self.waiting, key=priority):
+    def candidates(self, ticket, now):
+        """Filter within the caller's capability and tokenization boundary."""
+        lane, tokens, guarded = ticket.lane, ticket.tokens, ticket.guarded
+        eligible = [n for n in self.nodes if n in ticket.allowed and n.eligible(lane, tokens, guarded)]
+        if not self.tuned or not eligible:
+            return eligible
+        if lane == "short":
+            if tokens <= self.scheduling["interactive_cutoff"] and any(n.interactive for n in self.nodes):
+                # Saturated dedicated replicas queue. Only an outage or capability
+                # mismatch permits fallback to another short-only replica.
+                if any(n.interactive and n.supports(lane, tokens, guarded) for n in ticket.allowed):
+                    return [n for n in eligible if n.interactive]
+                return [n for n in eligible if not n.large_limit]
+            return [n for n in eligible if not n.large_active]
+        if lane not in LONG:
+            return eligible
+        if ticket.prefer_lookup and any(n.lookup_only and n.supports(lane, tokens, guarded)
+                                        for n in ticket.allowed):
+            # Don't grab the shared worker when its medium batch drains.
+            # Relax the preference only if all matching lookup workers go down.
+            eligible = [n for n in eligible if n.lookup_only]
+            if not eligible:
+                return []
+        age = now - ticket.queued_at
+        if age <= self.scheduling["slow_after_s"]:
+            return eligible
+        avoid_second = age > self.scheduling["avoid_second_after_s"]
+        preferred = [n for n in eligible if n.fast_lookup or
+                     (not n.lookup_only and not (avoid_second and n.large_active))]
+        if preferred:
+            return preferred
+        # Never wait for an incompatible or offline worker. The deadline is
+        # fixed on the first deferral, even across repeated health probes.
+        delay = self.scheduling["slow_retry_s"]
+        if delay and any(n.fast_lookup and n.supports(lane, tokens, guarded) for n in ticket.allowed):
+            if ticket.revisit_at is None:
+                ticket.revisit_at = now + delay
+                ticket.timer = asyncio.get_running_loop().call_later(delay, self.finish_grace, ticket)
+            if now < ticket.revisit_at:
+                return []
+        return eligible
+
+    def dispatch(self):
+        now = time.monotonic()
+        for ticket in sorted(self.waiting, key=lambda t: self.priority(t, now)):
             if sum(self.active.values()) >= self.limit:
                 return
             lane, tokens = ticket.lane, ticket.tokens
@@ -151,7 +228,7 @@ class Pool:
             large = lane in LONG
             if large and self.large_active >= self.large_limit:
                 continue
-            peers = [n for n in self.nodes if n in ticket.allowed and n.eligible(lane, tokens, ticket.guarded)]
+            peers = self.candidates(ticket, now)
             if not peers:
                 continue
             def load(entry):
@@ -161,6 +238,7 @@ class Pool:
                 return ((sum(entry.active.values()) + 1) / weight, (entry.tokens + tokens) / entry.budget)
 
             node = min(peers, key=load)
+            ticket.cancel_timer()
             self.waiting.remove(ticket)
             self.active[lane] += 1
             if band := self.long_band(lane, tokens):
@@ -193,7 +271,13 @@ class Pool:
             self.dispatch()
 
     def resume_ticket(self, ticket):
+        ticket.timer = None
         ticket.deferred = False
+        self.dispatch()
+
+    def finish_grace(self, ticket):
+        ticket.timer = None
+        ticket.revisit_at = 0.0
         self.dispatch()
 
     def very_long(self, lane, tokens):
@@ -210,9 +294,13 @@ class Pool:
             self.long_events[band][event] += 1
 
     @asynccontextmanager
-    async def acquire(self, lane, tokens, guarded=False, allowed=None):
+    async def acquire(self, lane, tokens, guarded=False, allowed=None, *, lookup=None):
         """Hold slots and KV budget until the response closes, including streaming."""
         allowed = frozenset(self.nodes if allowed is None else allowed)
+        if lookup is None:
+            lookup = not guarded
+        if not lookup and self.tuned:
+            allowed = frozenset(n for n in allowed if not n.lookup_only)
         capable = [n for n in self.nodes if n in allowed and n.supports(lane, tokens, guarded)]
         if not self.limits[lane] or (lane in LONG and not self.large_limit) or not capable:
             self.rejected += 1
@@ -220,7 +308,7 @@ class Pool:
             raise QueueUnavailable
 
         delay = 0.0
-        fast = [n for n in capable if n.guarded_short_head_start_s]
+        fast = [n for n in capable if n.guarded_short_head_start_s or n.shared]
         if (guarded and lane == "long" and not self.very_long(lane, tokens)
                 and any(not n.large_active and not n.guarded_short_active for n in fast)):
             delay = self.guarded_long_admission_delay_s
@@ -235,28 +323,36 @@ class Pool:
 
         # Charge waiting capacity only if the request cannot be started now. This
         # also makes waiting_limit=0 a useful immediate-service-only policy.
-        immediate = (not delay and sum(self.active.values()) < self.limit
-                     and self.active[lane] < self.limits[lane]
-                     and (lane not in LONG or self.large_active < self.large_limit)
-                     and any(n in allowed and n.eligible(lane, tokens, guarded) for n in capable))
+        loop = asyncio.get_running_loop()
+        ticket = Ticket(lane, tokens, loop.create_future(), guarded, allowed=allowed)
+        if self.tuned and lookup and self.very_long(lane, tokens):
+            ticket.prefer_lookup = (
+                any(n.shared and n.active["short"] for n in self.nodes)
+                or any(n.lookup_only and n.eligible(lane, tokens, guarded) for n in capable)
+            )
         waiters = [t for t in self.waiting if t.lane == lane]
         maximum = self.wait_limits[lane]
         full = len(self.waiting) >= self.max_waiting or len(waiters) >= maximum
         if lane == "long" and not self.very_long(lane, tokens):
             regular = sum(not self.very_long(lane, t.tokens) for t in waiters)
             full = full or regular >= maximum - self.very_long_wait_reserve
-        if full and not immediate:
+        if full and (delay or sum(self.active.values()) >= self.limit
+                     or self.active[lane] >= self.limits[lane]
+                     or (lane in LONG and self.large_active >= self.large_limit)
+                     or not self.candidates(ticket, ticket.queued_at)):
             self.rejected += 1
             self.record_event(lane, tokens, "overflow")
             raise OverflowError
-        ticket = Ticket(lane, tokens, asyncio.get_running_loop().create_future(), guarded, allowed=allowed)
-        timer = None
+        # Only drain shared workers that may actually serve this document.
+        drain = [n for n in capable if n.shared and lane in LONG and not lookup]
+        for n in drain:
+            n.pending_protected += 1
         if delay:
             ticket.deferred = True
-            timer = asyncio.get_running_loop().call_later(delay, self.resume_ticket, ticket)
+            ticket.timer = loop.call_later(delay, self.resume_ticket, ticket)
         self.waiting.append(ticket)
-        self.dispatch()
         try:
+            self.dispatch()
             try:
                 node = await asyncio.wait_for(asyncio.shield(ticket.ready), self.wait_timeouts.get(lane, 180))
             except TimeoutError:
@@ -264,8 +360,9 @@ class Pool:
                 raise
             yield node
         finally:
-            if timer:
-                timer.cancel()
+            ticket.cancel_timer()
+            for n in drain:
+                n.pending_protected -= 1
             if ticket.ready.done():
                 node = ticket.ready.result()
                 self.active[lane] -= 1
@@ -310,6 +407,7 @@ class Pool:
                     "wait_timeout_s": queue["wait_timeout_s"], "events": dict(events),
                 }
         return {
+            "scheduling": dict(self.scheduling),
             "monitor_epoch": self.monitor_epoch, "queues": queues, "long_bands": long_bands,
             "very_long_min_tokens": self.very_long_min_tokens, "very_long_wait_reserve": self.very_long_wait_reserve,
             "very_long_waiting": sum(self.very_long(ticket.lane, ticket.tokens) for ticket in self.waiting),
@@ -326,6 +424,9 @@ class Pool:
                           "weight": node.weight, "large_weight": node.large_weight,
                           "backend": node.backend, "capabilities": node.capabilities,
                           "lookup_only": node.lookup_only,
+                          "interactive": node.interactive, "shared": node.shared,
+                          "fast_lookup": node.fast_lookup, "pending_protected": node.pending_protected,
+                          "short_limit": node.short_limit, "short_max_tokens": node.short_max_tokens,
                           "large_limit": node.large_limit, "large_active": node.large_active,
                           "large_peak": node.large_peak, "large_admitted": node.large_admitted,
                           "long_limit": node.long_limit, "extended_limit": node.extended_limit}

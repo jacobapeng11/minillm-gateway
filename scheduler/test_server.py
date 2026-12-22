@@ -97,6 +97,18 @@ class HTTPTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("max_completion_tokens", self.replies[-1])
         self.assertEqual((await self.send(max_tokens=131072)).status, 400)
 
+    async def test_configured_tokenizer_grace(self):
+        from unittest.mock import AsyncMock, patch
+
+        await self.start(scheduling={"enabled": True, "interactive_cutoff": 8,
+                                     "tokenize_grace_bytes": 256, "tokenize_grace_s": .15})
+        with patch("scheduler.server.asyncio.sleep", new_callable=AsyncMock) as pause:
+            self.assertEqual((await self.send()).status, 200)
+            pause.assert_not_awaited()
+            large = [{"role": "user", "content": "a" * 300}]
+            self.assertEqual((await self.send(messages=large)).status, 200)
+            pause.assert_awaited_once_with(.15)
+
     async def test_llama_cpp_and_stream(self):
         await self.start("llama_cpp")
         r = await self.send(stream=True, max_tokens=11)

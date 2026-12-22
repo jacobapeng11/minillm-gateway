@@ -69,9 +69,9 @@ section p{font-size:15px}b{color:var(--ink)}
 <rect class="box" x="588" y="234" width="178" height="72" rx="10"/>
 <text x="677" y="264">请求指标</text><text class="note" x="677" y="286">省略密钥与正文</text>
 <rect class="box" x="31" y="376" width="228" height="91" rx="9"/>
-<text x="145" y="405">短文 · 上限 20 条</text><text class="cap" x="145" y="431">RTX 8000 为主</text><text class="note" x="145" y="452">vLLM · TP2</text>
+<text x="145" y="405">短文 · 上限 20 条</text><text class="cap" x="145" y="431">两组卡专供 ≤ 2K 问答</text><text class="note" x="145" y="452">vLLM · TP2</text>
 <rect class="local" x="284" y="376" width="260" height="91" rx="9"/>
-<text x="414" y="405">长文 · 共享 12 / 9 / 8 条</text><text class="cap" x="414" y="431">4090 系列 · 4080 · T4</text><text class="note" x="414" y="452">受保护请求优先双 A40</text>
+<text x="414" y="405">长文 · 共享 12 / 9 / 8 条</text><text class="cap" x="414" y="431">4090 系列 · 4080 · T4</text><text class="note" x="414" y="452">双 A40 分时接中等请求和长文</text>
 <rect class="box" x="570" y="376" width="204" height="91" rx="9"/>
 <text x="672" y="405">专用 · 4 槽</text><text class="cap" x="672" y="431">图片等能力</text><text class="note" x="672" y="452">独立 Qwen4</text>
 <path d="M866 240H1059" stroke="#bfc0c0"/>
@@ -84,7 +84,7 @@ section p{font-size:15px}b{color:var(--ink)}
 </figure>
 <footer><section><h2>分流依据</h2><p>先匹配任务能力，再看输入与输出总预算。文本池有 <b>13 个副本</b>，图片通道另计。</p></section>
 <section><h2>长文预算</h2><p>预算在 65,472 token 以内时最多 <b>12 条</b>。T4 退出后最多 9 条，接近 128K 时最多 8 条。三档共用资源。</p></section>
-<section><h2>容量边界</h2><p>长文等待 6 条，含 2 个超长文预留位。<b>50 人同时发起</b>仍需单独压测，运行位数不能代替体验验收。</p></section></footer>
+<section><h2>容量边界</h2><p>长文等待 20 条，含 4 个超长文预留位，最多等待 115 秒。<b>50 人同时发起</b>仍需单独压测，运行位数不能代替体验验收。</p></section></footer>
 </main>
 </body>
 </html>

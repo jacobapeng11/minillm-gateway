@@ -3,6 +3,7 @@ import asyncio
 import json
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
+import tomllib
 
 from aiohttp import web
 
@@ -11,16 +12,27 @@ from .server import Scheduler
 
 
 @asynccontextmanager
-async def worker(name):
+async def worker(name, model=None):
+    model = model or name
+
     async def models(request):
-        return web.json_response({"data": [{"id": name}]})
+        return web.json_response({"data": [{"id": model}]})
+
+    def prompt(payload):
+        return "".join(m["content"] for m in payload["messages"] if isinstance(m.get("content"), str))
+
+    async def apply_template(request):
+        return web.json_response({"prompt": prompt(await request.json())})
 
     async def count(request):
-        return web.json_response({"count": len((await request.json())["messages"][0]["content"])})
+        payload = await request.json()
+        if "content" in payload:
+            return web.json_response({"tokens": [1] * min(len(payload["content"]), 131073)})
+        return web.json_response({"count": len(prompt(payload))})
 
     async def chat(request):
         body = await request.json()
-        if body["model"] != name:
+        if body["model"] != model:
             raise web.HTTPBadRequest()
         await asyncio.sleep(.025)
         content = "Demo only · " + name
@@ -37,6 +49,7 @@ async def worker(name):
 
     app = web.Application()
     app.router.add_get("/v1/models", models)
+    app.router.add_post("/apply-template", apply_template)
     app.router.add_post("/tokenize", count)
     app.router.add_post("/v1/chat/completions", chat)
     runner = web.AppRunner(app, access_log=None)
@@ -48,16 +61,22 @@ async def worker(name):
         await runner.cleanup()
 
 
-async def application(port):
+async def application(port, *, fleet=False):
     stack = AsyncExitStack()
     try:
-        replicas = []
-        for name, minimum, maximum in (("demo-short", 0, 128), ("demo-long", 129, 4096)):
-            url = await stack.enter_async_context(worker(name))
-            replicas.append(dict(name=name, model=name, url=url, context=maximum,
-                                 min_request_tokens=minimum, limit=1))
-        data = dict(nodes=replicas, split_at=128, default_output=16, context_limit=4096,
-                    port=port, expose_routing=True, very_long_min_tokens=2048)
+        if fleet:
+            data = tomllib.loads(Path(__file__).with_name("fleet.example.toml").read_text(encoding="utf-8"))
+            data.pop("api_key_file")
+        else:
+            replicas = []
+            for name, minimum, maximum in (("demo-short", 0, 128), ("demo-long", 129, 4096)):
+                replicas.append(dict(name=name, model=name, min_request_tokens=minimum,
+                                     context=maximum, limit=1))
+            data = dict(nodes=replicas, split_at=128, default_output=16, context_limit=4096,
+                        very_long_min_tokens=2048)
+        for n in data["nodes"]:
+            n["url"] = await stack.enter_async_context(worker(n["name"], n["model"]))
+        data.update(port=port, expose_routing=True)
         app = Scheduler(configure(data, Path.cwd(), demo=True)).application()
     except BaseException:
         await stack.aclose()

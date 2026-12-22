@@ -96,9 +96,85 @@ docker run -d --name minillm-scheduler --restart unless-stopped \
 
 若使用桥接网络，容器里的回环指向容器自身。需要改用容器网络内可达的引擎地址，设置调度器监听容器网卡，并只发布给可信调用方。避免把包含其他应用密钥的整个目录挂进生产容器，实际部署可单独挂载调度配置与所需密钥。
 
-## 5. 扩展到多卡集群
+## 5. 部署混合负载调度策略
 
-从[单节点模板](scheduler.example.toml)复制 `[[nodes]]` 即可增加副本。也可以参考[13 个文本副本和 1 个专用副本](fleet.example.toml)。其中的 `.invalid` 地址仅作占位。请替换根地址、后端模型名、认证方式，再用自己的压测数据调参。示例中的 20 个短文运行位、12 个共享长文位和 4 个专用位是这套硬件的设置，不是通用容量保证。
+[集群模板](fleet.example.toml)默认启用经过现场 45 并发对照的规则。单后端模板和没有 `[scheduling]` 的旧配置保留原调度方式。升级前保留原配置和镜像。一个调度进程管理一批副本，切换前排空旧进程，避免两套队列对相同卡组重复放行。
+
+### 先在本机试跑
+
+完成第 1 节的依赖安装后，停掉同端口的演示进程。以下命令仅使用回环地址。单元测试启动临时端口并自动退出，最后一条命令持续提供模拟服务。
+
+```sh
+python -m unittest scheduler.test_fleet -v
+python -m scheduler demo --fleet
+```
+
+另开终端发送三条流式请求，查看 `X-Scheduler-Node`、`X-Scheduler-Lane` 与结束标记。默认模板下依次可看到 `short-a`、`guarded`、`dual-mix`。模拟分词按字符计数，不能用它测模型质量或真实 GPU 速度。
+
+```sh
+python - <<'PY'
+import json
+from urllib.request import build_opener, ProxyHandler, Request
+http = build_opener(ProxyHandler({}))
+for text in ("Hi", "人资" + "甲" * 30000, "法务" + "乙" * 100000):
+    body = dict(model="qwen4-35b-a3b", stream=True, max_tokens=48,
+                messages=[dict(role="user", content=text)])
+    req = Request("http://127.0.0.1:8000/v1/chat/completions",
+                  json.dumps(body, ensure_ascii=False).encode(),
+                  {"Content-Type": "application/json"})
+    with http.open(req, timeout=20) as r:
+        print(r.status, r.headers["X-Scheduler-Node"], r.headers["X-Scheduler-Lane"])
+        assert b"data: [DONE]" in r.read()
+PY
+```
+
+测试中的 `test_mixed_demo_streams` 同时提交 9 条短问答、6 条人资、18 条财务和 12 条法务，检查流式完成、分配范围与资源归还。测试不会调用用户的模型。请勿将免鉴权演示暴露到公网。
+
+### 连接真实后端
+
+先结束演示。可通过 `python -m scheduler init .runtime --fleet` 生成完整的 13 个文本副本和 1 个专用副本模板。替换其中的所有 `.invalid` 占位地址。或者按下例只选择已有的卡组，命令只会写入列出的条目。两种初始化方式选一种，在新的目录操作。
+
+```sh
+python -m scheduler init .runtime --fleet \
+  --replica short-c=http://127.0.0.1:8101 \
+  --replica short-b=http://127.0.0.1:8102 \
+  --replica guarded=http://127.0.0.1:8103 \
+  --replica ada-a=http://127.0.0.1:8104
+# 对照后端实际配置编辑 .runtime/scheduler.toml，再执行以下两行
+python -m scheduler check .runtime/scheduler.toml
+python -m scheduler serve .runtime/scheduler.toml
+```
+
+示例假定前三个地址分别是独立的 vLLM 引擎，最后一个是 llama.cpp。**请先核对每个节点的 `model`、`backend`、上下文、并发、KV 总预算、分词组和能力。** 只有一个后端时从第 2 节开始。模板名用于初始化，调度依据是角色标记，节点可自由改名。不要把同一份 GPU 容量通过多个 URL 重复登记。部分节点缺席时不会自动补足容量，未配置专用多模态后端的请求可能返回 400。
+
+| 模板节点 | 配置角色与用途 |
+|---|---|
+| `short-a`、`short-c` | `interactive = true` 专用短问答。前者禁止保护类请求，后者允许。健康且符合能力的专用副本满载时排队，全部不适用或离线时才回退到其他合格的短文副本 |
+| `short-b`、`short-d`、`short-e` | 通用中等长度文本副本。支持普通和受保护文本 |
+| `guarded` | `shared = true` 分时处理受保护的中等长度请求和长文。两类任务互斥，必须走普通推理后端的长文等候期间不再补入中等请求。取消或完成后重新调度 |
+| `ada-a`、`ada-b`、`dual-d`、`dual-mix` | `lookup_only = true` 和 `fast_lookup = true`，用于通过策略检查的长文检索。超长文优先使用这些检索副本，减少与共享卡组争用 |
+| `t4-a`、`t4-b`、`t4-c` | 仅 `lookup_only = true`，在能力和窗口允许时承担检索溢出 |
+| `features` | 独立的专用能力通道。请按实际验证结果填写能力列表 |
+
+生成的网关配置与调度器使用相同的公开模型别名，集群模板为 `qwen4-35b-a3b`。访问凭据由初始化命令随机生成，网关与调度器使用不同文件。按第 2 节验证时将请求中的 `local-chat` 换成集群别名。后端凭据用 `api_key_file` 或 `api_key_env` 单独提供。
+
+### 参数怎么调
+
+下表为 `[scheduling]` 中的字段。长度均含模板后的输入和预留输出，时间单位为秒。节点、全局队列和 `[policy]` 设置仍分别生效。
+
+| 字段 | 模板值 | 行为 |
+|---|---:|---|
+| `enabled` | true | 开启角色分工与长文排序。缺省为 false |
+| `interactive_cutoff` | 2048 | 专用短问答预算上界，超过后使用中等或长文副本 |
+| `upper_mid_start` | 24577 | 共享副本最后一个中等请求位置的预算下界，含该值。节点 `short_limit = 4` 表示第 4 个位置只给 24,577 至 `split_at` 的受保护请求。调整 `short_limit` 即可改变总位置数 |
+| `tokenize_grace_bytes`、`tokenize_grace_s` | 16384、0.16 | 请求体超过阈值时，在分词前给小请求让行。专用能力通道不等待。秒数设 0 关闭 |
+| `slow_after_s`、`guarded_lead_s` | 30、4 | 受保护长文和超长文按到达时间排序。已等待超过 30 秒的受保护普通长文可将排序时间提前 4 秒，不能越过更早的超长请求 |
+| `slow_retry_s` | 32 | 久等请求仅剩较慢副本可用时，若有健康、匹配但正忙的快速检索副本，最多再等 32 秒。有空位即调度，反复探活不重置计时。设 0 不额外等待 |
+| `avoid_second_after_s` | 38 | 已等待超过 38 秒时，尽量避免给已有长文的普通推理副本叠加第二份长文。无合格快速检索副本时直接使用原有可用资源 |
+
+全局 `guarded_long_admission_delay_s = 0.8` 给同批到达的受保护中等请求留出先入场的机会。只在符合条件的普通长文上生效，已有长文继续运行。共享节点中等请求使用 `weight = 18`，长文使用 `large_weight = 7`。所有权重都要服从健康、能力和容量约束。修改时间与阈值后执行 `check` 并重启调度进程。
+
+完整模板中短文本运行总上限为 20。两组专用卡不能接 32K 输入，普通 32K 请求最多同时运行 12 条，全部符合保护条件的 32K 请求最多 16 条。长文最多同时运行 12 条，等待位共 20 个，其中 4 个预留给超长文。额外观察与让行都受队列总超时 115 秒约束，分词耗时另计。各类上限随副本和在途 token 变化，不能相加推算可支持的用户数。查看带鉴权的 `/status` 中的 `scheduling`、副本角色、`pending_protected` 和各队列计数。
 
 ### 后端选择
 
@@ -116,7 +192,7 @@ docker run -d --name minillm-scheduler --restart unless-stopped \
 2. 识别 `text`、`tools`、`structured`、`thinking`、`vision`、`audio` 和 `other`。只让声明了所有必要能力的节点参与。专用通道由 `feature_routes` 选择。配置标签不能给后端增加能力。
 3. 计算输入和输出之和。≤ `split_at` 进入 short，≤ `extended_after` 进入 long，其余进入 extended。长文另加 `safety_tokens`，总预留不超过全局窗口。是否接受还要检查节点窗口和可用预算。启用 256K 时同时调整 `context_limit`、`lane_limits.extended`、`waiting_limits.extended` 与节点的 `context`、`budget`、`extended_limit`。
 4. 排除超额副本，按 `(活跃数 + 1) / 权重` 从小到大选取。相同分值时优先用加入本次请求后预算占比更低的节点。长文可独立设置 `large_weight`，保护类可设置 `guarded_weight`。
-5. 无空位就进有界队列。开启 `prioritize_short` 后，先取能执行的短请求，较小预算优先。启用超长预留时，同一 long 队列内优先处理达到 `very_long_min_tokens` 的请求。保持全局与单节点上限，无法接单的队首不会阻挡其他合格节点。
+5. 无空位就进有界队列。开启 `prioritize_short` 后，先取能执行的短请求，较小预算优先。基础模式启用超长预留时优先处理达到 `very_long_min_tokens` 的请求。集群模式另按上表对久等的受保护长文排序。保持全局与单节点上限，无法接单的队首不会阻挡其他合格节点。
 6. 整个流式响应期间持有名额。取消、超时和正常结束都会释放。开始生成后不重放请求。JSON 和 SSE 中的模型名统一改成公开别名，工具参数及工具调用 ID 保留。上游中途断流会关闭连接，不补写结束标记。
 
 ### 主要配置项

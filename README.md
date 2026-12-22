@@ -22,6 +22,19 @@
 
 [调度算法与实测取舍](docs/scheduling.md) 解释了哪些请求可以去哪些卡、空闲卡为什么有时不能接单、什么时候不值得加调度器。读者可以直接[离线复算每条请求](benchmarks/README.md)，再用自己的卡验证。
 
+## 直接试用生产调度策略
+
+短问答独享副本，受保护的中等请求与长文在同一组卡上分时运行，久等的长文会重新选卡。规则在 [调度源码](scheduler/core.py) 中实现，所有节点角色和时间阈值均可用 [TOML](scheduler/fleet.example.toml) 修改。原有单节点配置保持兼容。
+
+在仓库根目录使用 Python 3.11 及以上版本的虚拟环境。以下命令在本机启动 13 个文本模拟副本和 1 个专用模拟副本，不需要显卡或模型密钥。
+
+```sh
+python -m pip install -r scheduler/requirements.txt
+python -m scheduler demo --fleet
+```
+
+[部署到自己的卡组](scheduler/README.md#5-部署混合负载调度策略) 可使用 `python -m scheduler init .runtime --fleet` 生成带独立凭据的配置，再填写后端根地址与实际模型 ID。也可用 `--replica` 只选已有的卡组。运行 `python -m unittest scheduler.test_fleet -v` 可复核调度边界和 45 条模拟流。历史性能来自现场推理服务，模拟流只验证软件行为。
+
 ## 请求怎么走
 
 ```text

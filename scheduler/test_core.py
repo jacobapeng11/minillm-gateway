@@ -81,7 +81,9 @@ class SettingsTests(unittest.TestCase):
 class AdmissionTests(unittest.IsolatedAsyncioTestCase):
     async def test_real_fleet_limits(self):
         p = available(fleet())
-        for tokens, expected in [(32768, 20), (32769, 12), (65536, 12), (65537, 9),
+        # The 20 short slots include dedicated interactive capacity. For
+        # unguarded 32K work only the three general medium workers fit.
+        for tokens, expected in [(32768, 12), (32769, 12), (65536, 12), (65537, 9),
                                  (102500, 9), (102501, 8), (131072, 8)]:
             lane = "short" if tokens <= 32768 else "long"
             async with AsyncExitStack() as stack:
@@ -92,6 +94,10 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
                                 not any(n.eligible(lane, tokens) for n in p.nodes))
             self.assertFalse(sum(p.active.values()))
             self.assertFalse(sum(n.tokens for n in p.nodes))
+        async with AsyncExitStack() as stack:
+            for tokens in [20] * 12 + [32768] * 8:
+                await asyncio.wait_for(stack.enter_async_context(p.acquire("short", tokens)), 1)
+            self.assertEqual(p.active["short"], 20)
 
     async def test_zero_wait_and_offline(self):
         p = available(settings(waiting_limits={"short": 0}))

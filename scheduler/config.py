@@ -30,6 +30,13 @@ NODE_DEFAULTS = {
     "allow_guarded": True, "capabilities": ["text"], "weight": 1.0,
     "min_request_tokens": 0, "guarded_short_head_start_s": 0.0,
     "disable_thinking": False, "effort_map": {}, "tokenizer_group": "",
+    "interactive": False, "shared": False, "fast_lookup": False,
+}
+SCHEDULING = {
+    "enabled": False, "interactive_cutoff": 2048, "upper_mid_start": 24577,
+    "tokenize_grace_bytes": 16384, "tokenize_grace_s": 0.16,
+    "slow_after_s": 30.0, "slow_retry_s": 32.0,
+    "avoid_second_after_s": 38.0, "guarded_lead_s": 4.0,
 }
 OPTIONAL = {"budget", "short_limit", "long_limit", "extended_limit", "large_limit",
             "large_weight", "guarded_weight", "short_max_tokens", "guarded_short_max_tokens"}
@@ -94,7 +101,7 @@ def parse_node(raw, base):
     cap_list(n["capabilities"], "node")
     require(n["capabilities"], "empty node capabilities")
     require(isinstance(n["tokenizer_group"], str), "invalid tokenizer group")
-    for k in ("disable_thinking", "lookup_only", "allow_guarded"):
+    for k in ("disable_thinking", "lookup_only", "allow_guarded", "interactive", "shared", "fast_lookup"):
         require(type(n[k]) is bool, f"{k} must be boolean")
     require(isinstance(n["effort_map"], dict) and all(isinstance(x, str) for x in n["effort_map"].values()),
             "invalid effort map")
@@ -120,6 +127,41 @@ def parse_node(raw, base):
     return n
 
 
+def scheduling(raw, cfg):
+    require(isinstance(raw, dict) and raw.keys() <= SCHEDULING.keys(), "unknown scheduling setting")
+    settings = SCHEDULING | raw
+    require(type(settings["enabled"]) is bool, "scheduling.enabled must be boolean")
+    for key, default in SCHEDULING.items():
+        if key != "enabled":
+            number(settings[key], key, 1 if type(default) is int else 0, type(default) is int)
+    require(settings["avoid_second_after_s"] >= settings["slow_after_s"],
+            "avoid_second_after_s must be at least slow_after_s")
+    if not settings["enabled"]:
+        return settings
+    cutoff = settings["interactive_cutoff"]
+    require(cutoff < cfg["split_at"], "interactive_cutoff must be below split_at")
+    for n in cfg["nodes"]:
+        if n["interactive"]:
+            require(not n["large_limit"] and n["short_limit"] and not n["lookup_only"]
+                    and "guarded_short_max_tokens" not in n and n["min_request_tokens"] <= cutoff,
+                    "interactive workers need short capacity only")
+            n["short_max_tokens"] = min(n.get("short_max_tokens", cutoff), cutoff)
+        if n["shared"]:
+            require(n["allow_guarded"] and not n["lookup_only"] and n["large_limit"]
+                    and n["long_limit"] and n["short_limit"] and "guarded_short_max_tokens" not in n,
+                    "shared workers need guarded short and long capacity")
+            require(cutoff < settings["upper_mid_start"] <= min(
+                cfg["split_at"], n.get("short_max_tokens", cfg["split_at"]), n["context"], n["budget"]),
+                "upper_mid_start must fit the shared worker's medium range")
+            n["min_request_tokens"] = max(n["min_request_tokens"], cutoff + 1)
+            require(n["min_request_tokens"] <= settings["upper_mid_start"],
+                    "shared worker minimum exceeds upper_mid_start")
+        if n["fast_lookup"]:
+            require(n["lookup_only"] and n["large_limit"] and n["long_limit"],
+                    "fast_lookup requires a long-capable lookup_only worker")
+    return settings
+
+
 def load(path, *, demo=False):
     path = Path(path).resolve()
     with path.open("rb") as f:
@@ -130,11 +172,13 @@ def load(path, *, demo=False):
 def configure(raw, base, *, demo=False):
     from .policy import compile_policy
     raw = deepcopy(raw)
-    require(not raw.keys() - DEFAULTS.keys() - SECRET - {"nodes", "policy"}, "unknown scheduler setting")
+    require(not raw.keys() - DEFAULTS.keys() - SECRET - {"nodes", "policy", "scheduling"},
+            "unknown scheduler setting")
     key = secret(raw, base, required=not demo)
     nodes = raw.pop("nodes", [])
     require(isinstance(nodes, list) and nodes, "at least one node is required")
     policy = compile_policy(raw.pop("policy", {}))
+    routing = raw.pop("scheduling", {})
     cfg = deepcopy(DEFAULTS)
     for k, v in raw.items():
         if isinstance(cfg[k], dict):
@@ -164,6 +208,7 @@ def configure(raw, base, *, demo=False):
     require(cfg["very_long_wait_reserve"] <= cfg["waiting_limits"]["long"], "invalid long queue reserve")
     cap_list(cfg["feature_routes"], "feature_routes")
     cfg["nodes"] = [parse_node(n, base) for n in nodes]
+    cfg["scheduling"] = scheduling(routing, cfg)
     for k in ("name", "url"):
         require(len({n[k] for n in cfg["nodes"]}) == len(nodes), f"duplicate node {k}")
     cfg.update(api_key=key, policy=policy)
