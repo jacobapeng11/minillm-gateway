@@ -1,0 +1,259 @@
+# Anonymous reference fleet. Replace every .invalid address and check model IDs.
+# One API alias, 13 text replicas and one separate feature replica.
+host = "127.0.0.1"
+port = 8000
+model = "qwen4-35b-a3b"
+api_key_file = "scheduler.key"
+limit = 36
+large_limit = 12
+lane_limits = {short=20, long=12, extended=0, features=4}
+waiting_limits = {short=64, long=6, extended=0, features=12}
+waiting_timeouts = {short=60, long=230, extended=230, features=45}
+split_at = 32768
+context_limit = 131072
+extended_after = 131072
+safety_tokens = 64
+very_long_min_tokens = 92160
+very_long_wait_reserve = 2
+prioritize_short = true
+guarded_long_admission_delay_s = 0.45
+feature_routes = ["vision","audio","structured","other"]
+expose_routing = false
+
+[policy]
+enabled = true
+tail_chars = 320
+# Optional regex overrides: finance, hr, exclude, lookup_domain, approved, lookup, decision.
+
+[[nodes]]
+name = "guarded"
+url = "http://guarded.example.invalid:8080"
+model = "qwen3.8-27b"
+backend = "vllm"
+# api_key_env = "GUARDED_TOKEN"
+context = 131072
+limit = 8
+budget = 205000
+weight = 12
+large_weight = 7
+short_limit = 6
+short_max_tokens = 2048
+guarded_short_max_tokens = 32768
+guarded_short_head_start_s = 1.75
+large_limit = 2
+long_limit = 2
+tokenizer_group = "dense"
+capabilities = ["text","tools","thinking"]
+effort_map = {high="xhigh"}
+
+[[nodes]]
+name = "short-a"
+url = "http://short-a.example.invalid:8080"
+model = "qwen3.8-27b"
+backend = "vllm"
+# api_key_env = "SHORT_A_TOKEN"
+context = 32768
+limit = 8
+budget = 650000
+weight = 7
+large_limit = 0
+long_limit = 0
+tokenizer_group = "dense"
+capabilities = ["text","tools","thinking"]
+effort_map = {high="xhigh"}
+allow_guarded = false
+
+[[nodes]]
+name = "short-b"
+url = "http://short-b.example.invalid:8080"
+model = "qwen3.8-27b"
+backend = "vllm"
+# api_key_env = "SHORT_B_TOKEN"
+context = 32768
+limit = 4
+budget = 300000
+weight = 4
+large_limit = 0
+long_limit = 0
+tokenizer_group = "dense"
+capabilities = ["text","tools","thinking"]
+effort_map = {high="xhigh"}
+
+[[nodes]]
+name = "short-c"
+url = "http://short-c.example.invalid:8080"
+model = "qwen3.8-27b"
+backend = "vllm"
+# api_key_env = "SHORT_C_TOKEN"
+context = 32768
+limit = 4
+budget = 131072
+weight = 3
+large_limit = 0
+long_limit = 0
+tokenizer_group = "dense"
+capabilities = ["text","tools","thinking"]
+effort_map = {high="xhigh"}
+
+[[nodes]]
+name = "short-d"
+url = "http://short-d.example.invalid:8080"
+model = "qwen3.8-27b"
+backend = "vllm"
+# api_key_env = "SHORT_D_TOKEN"
+context = 32768
+limit = 6
+budget = 131072
+weight = 4
+large_limit = 0
+long_limit = 0
+tokenizer_group = "dense"
+capabilities = ["text","tools","thinking"]
+effort_map = {high="xhigh"}
+
+[[nodes]]
+name = "short-e"
+url = "http://short-e.example.invalid:8080"
+model = "qwen3.8-27b"
+backend = "vllm"
+# api_key_env = "SHORT_E_TOKEN"
+context = 32768
+limit = 4
+budget = 131072
+weight = 3
+large_limit = 0
+long_limit = 0
+tokenizer_group = "dense"
+capabilities = ["text","tools","thinking"]
+effort_map = {high="xhigh"}
+
+[[nodes]]
+name = "t4-a"
+url = "http://t4-a.example.invalid:8080"
+model = "qwen4-35b-a3b"
+backend = "llama_cpp"
+# api_key_env = "T4_A_TOKEN"
+context = 65536
+limit = 1
+budget = 65536
+weight = 0.1
+min_request_tokens = 32769
+short_limit = 0
+lookup_only = true
+disable_thinking = true
+tokenizer_group = "moe-q4k"
+
+[[nodes]]
+name = "t4-b"
+url = "http://t4-b.example.invalid:8080"
+model = "qwen4-35b-a3b"
+backend = "llama_cpp"
+# api_key_env = "T4_B_TOKEN"
+context = 65536
+limit = 1
+budget = 65536
+weight = 0.1
+min_request_tokens = 32769
+short_limit = 0
+lookup_only = true
+disable_thinking = true
+tokenizer_group = "moe-q4k"
+
+[[nodes]]
+name = "t4-c"
+url = "http://t4-c.example.invalid:8080"
+model = "qwen4-35b-a3b"
+backend = "llama_cpp"
+# api_key_env = "T4_C_TOKEN"
+context = 65536
+limit = 1
+budget = 65536
+weight = 0.1
+min_request_tokens = 32769
+short_limit = 0
+lookup_only = true
+disable_thinking = true
+tokenizer_group = "moe-q4k"
+
+[[nodes]]
+name = "ada-a"
+url = "http://ada-a.example.invalid:8080"
+model = "qwen4-35b-a3b"
+backend = "llama_cpp"
+# api_key_env = "ADA_A_TOKEN"
+context = 131072
+limit = 2
+budget = 262144
+weight = 22
+min_request_tokens = 32769
+short_limit = 0
+lookup_only = true
+disable_thinking = true
+tokenizer_group = "moe-q4k"
+guarded_weight = 3.3
+
+[[nodes]]
+name = "ada-b"
+url = "http://ada-b.example.invalid:8080"
+model = "qwen4-35b-a3b"
+backend = "llama_cpp"
+# api_key_env = "ADA_B_TOKEN"
+context = 131072
+limit = 1
+budget = 131072
+weight = 20
+min_request_tokens = 32769
+short_limit = 0
+lookup_only = true
+disable_thinking = true
+tokenizer_group = "moe-q4k"
+guarded_weight = 3.3
+
+[[nodes]]
+name = "dual-d"
+url = "http://dual-d.example.invalid:8080"
+model = "qwen4-35b-a3b"
+backend = "llama_cpp"
+# api_key_env = "DUAL_D_TOKEN"
+context = 131072
+limit = 2
+budget = 262144
+weight = 31
+min_request_tokens = 32769
+short_limit = 0
+lookup_only = true
+disable_thinking = true
+tokenizer_group = "moe-q4k"
+guarded_weight = 3.3
+
+[[nodes]]
+name = "dual-mix"
+url = "http://dual-mix.example.invalid:8080"
+model = "qwen4-35b-a3b"
+backend = "llama_cpp"
+# api_key_env = "DUAL_MIX_TOKEN"
+context = 131072
+limit = 2
+budget = 262144
+weight = 32
+min_request_tokens = 32769
+short_limit = 0
+lookup_only = true
+disable_thinking = true
+tokenizer_group = "moe-q4k"
+guarded_weight = 3.3
+
+[[nodes]]
+name = "features"
+url = "http://features.example.invalid:8080"
+model = "qwen4-35b-a3b"
+backend = "llama_cpp"
+# api_key_env = "FEATURES_TOKEN"
+context = 16384
+limit = 4
+budget = 65536
+weight = 1
+capabilities = ["vision","structured","other","tools","thinking"]
+short_limit = 0
+long_limit = 0
+large_limit = 0

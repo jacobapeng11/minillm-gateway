@@ -1,6 +1,6 @@
 # MiniLLM Gateway
 
-用同一套 OpenAI Chat Completions 接口访问本地推理服务与 Gemini，也可以直接使用 Gemini 原生生成接口。Go 编写，一个进程、一份 YAML，无数据库依赖。
+用同一套 OpenAI Chat Completions 接口访问本地推理服务与 Gemini，也可以直接使用 Gemini 原生生成接口。Go 网关可以独立运行。多卡、多副本场景可以接入仓库内的 Python GPU 调度器。两者都无需数据库。
 
 ## 为什么我手搓了这个网关
 
@@ -10,19 +10,39 @@
 
 一次 45 人突发测试给了我教训。把长文运行位从 4 个加到 8 个，只多完成了 4 条请求，短问答首字 P95 却从 1.65 秒涨到了 21.52 秒。后来我把入口和调度分开，按卡组实测选引擎、量化和并发。50 人是设计目标，新配置还没有完成 50 请求同时到达的验收。
 
-**[读我的部署复盘](docs/field-notes.md)** · [看架构与卡组分工](docs/architecture.md) · [下载实验数据、运行复测](benchmarks/README.md)
+**[部署 GPU 调度器](scheduler/README.md)** · [读我的部署复盘](docs/field-notes.md) · [看架构与卡组分工](docs/architecture.md) · [下载实验数据、运行复测](benchmarks/README.md)
 
-这是个人工程实践，数据来自特定硬件与合成负载。公开仓库提供网关、脱敏的现场设计和评测工具。GPU 调度器、推理服务与监控需要独立部署。
+这是个人工程实践，数据来自特定硬件与合成负载。仓库包含网关、调度器完整源码、脱敏配置和评测工具。推理引擎与模型权重由使用者自行准备。
 
 ## 请求怎么走
 
 ```text
-OpenAI client → TLS reverse proxy → gateway on loopback
-                                      ├─ openai → local inference scheduler
-                                      └─ gemini → HTTPS generateContent / streamGenerateContent
+OpenAI client → reverse proxy → MiniLLM Gateway (Go)
+                                  ├─ openai → GPU scheduler (Python) → vLLM / llama.cpp
+                                  └─ gemini → HTTPS generateContent / streamGenerateContent
 ```
 
-## 快速开始
+## 先试调度器，不需要 GPU
+
+在仓库根目录运行以下命令。需要 Python 3.11 或以上版本。
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r scheduler/requirements.txt
+.venv/bin/python -m scheduler demo
+```
+
+在另一个终端发起短请求。将 `max_tokens` 从 16 改成 256，观察 `X-Scheduler-Node` 从 `demo-short` 变为 `demo-long`。演示模式只启动本机模拟后端。
+
+```sh
+curl -iN http://127.0.0.1:8000/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"local-chat","messages":[{"role":"user","content":"Hi"}],"max_tokens":16,"stream":true}'
+```
+
+接入真实模型请看[配置初始化、Docker 与验收步骤](scheduler/README.md)。也可直接阅读[调度算法](scheduler/core.py)、[后端适配](scheduler/server.py)和[异构集群示例](scheduler/fleet.example.toml)。
+
+## 单独启动 Go 网关
 
 需要 Go 1.23 或更新版本，以及一台已经提供 Chat Completions 的本地服务。下面的命令适用于 Linux 和 macOS。
 

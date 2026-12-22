@@ -24,9 +24,12 @@ flowchart TB
 |---|---|---|
 | MiniLLM Gateway | 读取应用与模型许可、限制上游并发、转发 OpenAI 请求、适配 Gemini 普通与流式生成 | [配置](../gateway.example.yaml) · [请求处理](../gateway.go) · [适配器](../adapters.go) |
 | 参考架构与实验工具 | 硬件分工、预算规则、脱敏观测、可重新生成的合成混合负载 | [实验指南](../benchmarks/README.md) |
-| 现场独立组件 | 反向代理、员工模型别名、本地多模型调度器、分词适配器、推理容器、告警系统 | 本页描述设计与参数。仓库没有打包现场控制面、模型权重或业务配置 |
+| GPU 调度器 | 统一别名、按 token 计量、分层排队、加权选卡组、推理后端适配、故障隔离 | [快速部署](../scheduler/README.md) · [调度算法](../scheduler/core.py) · [14 个副本示例](../scheduler/fleet.example.toml) |
+| 现场独立组件 | 反向代理、推理容器、模型权重、外部告警系统 | 按自己的环境提供。调度器的 `/status` 接口可接入监控 |
 
-第一次部署可以只接一个 OpenAI 兼容的模型服务。已有多个副本时，将本地 provider 的 `base_url` 指向自己的推理调度器。网关的 `max_inflight` 限制整个 provider，无法单独限制某个卡组的 KV 占用。
+第一次部署可以只接一个 OpenAI 兼容的模型服务。已有多个副本时，将本地 provider 的 `base_url` 指向调度器的 `/v1`。网关的 `max_inflight` 限制整个 provider，调度器再独立约束各卡组的 KV 预算。
+
+开源版把原现场的员工路由、队列和分词桥接合并为一个服务，节点角色来自配置。下文和基准表记录当时的部署，开源版的参数及运行行为以[调度器文档](../scheduler/README.md)为准。
 
 ## 一条请求的决策顺序
 
