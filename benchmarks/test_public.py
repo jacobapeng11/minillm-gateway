@@ -78,6 +78,34 @@ class Data(unittest.TestCase):
             group = [r for r in rows_22k if r["profile"] == version]
             self.assertAlmostEqual(summarize.summarize(group)[-2], expected)
 
+    def test_live_comparison(self):
+        table = rows("public-vs-live")
+        self.assertEqual(len(table), 4 * 45 + 3 * 50)
+        for clients in (45, 50):
+            profiles = ["live", "public", "fixed"]
+            if clients == 45:
+                profiles.append("params")
+            for profile in profiles:
+                batch = [r for r in table if r["clients"] == str(clients) and r["profile"] == profile]
+                self.assertEqual(len({(r["group"], r["index"]) for r in batch}), clients)
+                counts = tuple(sum(r["group"] == g for r in batch) for g in replay.GROUPS)
+                self.assertEqual(counts, replay.MIX[clients])
+                sent, done, correct, limited, other, *_ = summarize.summarize(batch)
+                self.assertEqual(sent, clients)
+                self.assertEqual(done + limited + other, sent)
+                self.assertEqual(other, 0)
+                self.assertEqual(correct, done)
+                for r in batch:
+                    if r["done"] == "1":
+                        self.assertTrue(r["replica"])
+                        self.assertEqual(r["contains_all"], "1")
+                        self.assertLessEqual(float(r["first_s"]), float(r["end_s"]))
+                        self.assertGreaterEqual(float(r["queue_ms"]), 0)
+                    else:
+                        self.assertEqual(r["status"], "429")
+                        self.assertEqual(r["correct"], "0")
+                        self.assertFalse(r["first_s"] or r["queue_ms"] or r["replica"])
+
     def test_summary_excludes_failures_from_latency(self):
         good = dict(status="200", done="1", correct="1", first_s="2", end_s="6")
         rejected = dict(status="429", done="0", correct="0")

@@ -32,10 +32,15 @@ def main():
     args = parser.parse_args()
     batches = {}
     with args.csv.open(encoding="utf-8-sig", newline="") as source:
-        for r in csv.DictReader(source):
+        reader = csv.DictReader(source)
+        by_size = "clients" in (reader.fieldnames or [])
+        for r in reader:
             key = r.get("hr_rows", "-"), r.get("profile", "replay")
+            if by_size:
+                key = (r["clients"], *key)
             batches.setdefault(key, []).append(r)
-    print("hr_rows profile group sent done correct 429 other first_p50 first_p95 end_p50 end_p95")
+    prefix = "clients " if by_size else ""
+    print(prefix + "hr_rows profile group sent done correct 429 other first_p50 first_p95 end_p50 end_p95")
     for key, rows in batches.items():
         for group in ("quick", "hr", "finance", "legal", "all"):
             subset = [r for r in rows if group == "all" or r["group"] == group]

@@ -99,6 +99,7 @@ class HTTPTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_configured_tokenizer_grace(self):
         from unittest.mock import AsyncMock, patch
+        from scheduler.policy import apply_policy
 
         await self.start(scheduling={"enabled": True, "interactive_cutoff": 8,
                                      "tokenize_grace_bytes": 256, "tokenize_grace_s": .15})
@@ -106,7 +107,14 @@ class HTTPTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.send()).status, 200)
             pause.assert_not_awaited()
             large = [{"role": "user", "content": "a" * 300}]
-            self.assertEqual((await self.send(messages=large)).status, 200)
+
+            def scan(*args):
+                pause.assert_awaited_once_with(.15)
+                return apply_policy(*args)
+
+            with patch("scheduler.server.apply_policy", side_effect=scan) as policy:
+                self.assertEqual((await self.send(messages=large)).status, 200)
+                policy.assert_called_once()
             pause.assert_awaited_once_with(.15)
 
     async def test_llama_cpp_and_stream(self):
@@ -121,6 +129,18 @@ class HTTPTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("/apply-template", self.seen)
         self.assertIn("/tokenize", self.seen)
         self.assertEqual(self.scheduler.pool.large_active, 0)
+
+    async def test_features_skip_large_text_grace(self):
+        from unittest.mock import AsyncMock, patch
+
+        await self.start("openai", ["text", "vision"], scheduling={
+            "enabled": True, "interactive_cutoff": 8, "tokenize_grace_bytes": 32, "tokenize_grace_s": .2,
+        })
+        msg = [{"role": "user", "content": [{"type": "image_url",
+                                             "image_url": {"url": "data:image/png;base64,AA=="}}]}]
+        with patch("scheduler.server.asyncio.sleep", new_callable=AsyncMock) as pause:
+            self.assertEqual((await self.send(messages=msg)).status, 200)
+            pause.assert_not_awaited()
 
     async def test_tools_and_media(self):
         await self.start("openai", ["text", "tools", "vision"])

@@ -9,7 +9,7 @@ import aiohttp
 from aiohttp import web
 
 from .core import Pool, QueueUnavailable
-from .policy import classify, validate
+from .policy import apply_policy, inspect_payload, validate
 
 
 def error(status, code, message, retry=None):
@@ -212,8 +212,16 @@ class Scheduler:
             return error(413, "body_too_large", "Request exceeds the body limit")
         if payload.get("model") != self.model:
             return error(404, "model_not_found", "Use the public model alias")
-        required, guarded, lookup = classify(payload, self.cfg["policy"])
+        required, texts = inspect_payload(payload)
         features = bool(required.intersection(self.cfg["feature_routes"]))
+        # A burst of long regex scans can block small responses before tokenization.
+        routing = self.cfg["scheduling"]
+        if (routing["enabled"] and not features and len(body) > routing["tokenize_grace_bytes"]
+                and routing["tokenize_grace_s"]):
+            await asyncio.sleep(routing["tokenize_grace_s"])
+        del body
+        guarded, lookup = apply_policy(payload, self.cfg["policy"], required, texts)
+        del texts
         media = bool(required.intersection({"vision", "audio", "other"}))
         compatible = [n for n in self.pool.nodes if required.issubset(n.capabilities)
                       and (not guarded or n.allow_guarded) and (not n.lookup_only or lookup)
@@ -227,11 +235,6 @@ class Scheduler:
                 groups.setdefault(group, []).append(node)
         if not groups:
             return error(503, "upstream_unavailable", "No compatible replica is healthy")
-        routing = self.cfg["scheduling"]
-        if (routing["enabled"] and not features and len(body) > routing["tokenize_grace_bytes"]
-                and routing["tokenize_grace_s"]):
-            await asyncio.sleep(routing["tokenize_grace_s"])
-        del body
         counts = await asyncio.gather(*(self.count_group(g, payload, media) for g in groups.values()))
         by_node = {n: count for g, count in zip(groups.values(), counts) if count is not None for n in g}
         if not by_node:

@@ -72,8 +72,8 @@ def compile_policy(settings):
     return dict(patterns, enabled=enabled, tail_chars=tail)
 
 
-def classify(payload, policy):
-    """Return required capabilities, guarded flag and lookup eligibility."""
+def inspect_payload(payload):
+    """Collect capabilities and user text without running full-document policy scans."""
     required = set()
     texts = []
     if payload.get("tools") or payload.get("tool_choice"):
@@ -100,12 +100,22 @@ def classify(payload, policy):
             content = "\n".join(part["text"] for part in content if part["type"] == "text")
         if message.get("role") == "user" and isinstance(content, str):
             texts.append(content)
+    return required or {"text"}, texts
+
+
+def classify(payload, policy):
+    """Return required capabilities, guarded flag and lookup eligibility."""
+    required, texts = inspect_payload(payload)
+    return required, *apply_policy(payload, policy, required, texts)
+
+
+def apply_policy(payload, policy, required, texts):
     guarded = "tools" in required
     text = "\n".join(texts)
     if policy["enabled"] and (policy["finance"].search(text) or policy["hr"].search(text)):
         guarded = True
-    lookup = not required and plain_lookup(payload, texts, text, guarded, policy)
-    return required or {"text"}, guarded, lookup
+    lookup = required == {"text"} and plain_lookup(payload, texts, text, guarded, policy)
+    return guarded, lookup
 
 
 def plain_lookup(payload, texts, text, guarded, policy):
