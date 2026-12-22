@@ -55,9 +55,10 @@ class Data(unittest.TestCase):
 
     def test_priority_bursts(self):
         data = rows("priority45")
-        self.assertEqual(len(data), 90)
-        for length in ("191",):
-            for version in ("before", "after"):
+        self.assertEqual(len(data), 270)
+        for length in ("191", "262"):
+            profiles = ("before", "after") if length == "191" else ("before", "three", "four", "after")
+            for version in profiles:
                 batch = [r for r in data if (r["hr_rows"], r["profile"]) == (length, version)]
                 self.assertEqual(len(batch), 45)
                 for g, n in zip(replay.GROUPS, replay.MIX[45]):
@@ -68,7 +69,7 @@ class Data(unittest.TestCase):
                                         <= float(r["end_s"]) * 1000 for r in group))
                 hr = [r for r in batch if r["group"] == "hr"]
                 self.assertEqual(sum(r["replica"] == "a40" for r in hr),
-                                 1 if version == "before" else 3)
+                                 1 if version == "before" else (4 if length == "262" and version in ("four", "after") else 3))
                 self.assertTrue(all((int(r["input_tokens"]) > 26000) == (length == "262")
                                     for r in hr))
                 self.assertEqual(summarize.summarize(batch)[:5], (45, 45, 45, 0, 0))
