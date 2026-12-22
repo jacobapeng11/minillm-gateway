@@ -1,0 +1,23 @@
+listen: 127.0.0.1:8020
+body_limit_mib: 16
+buffer_limit_mib: 96
+providers:
+  local:
+    adapter: openai
+    base_url: http://127.0.0.1:8000/v1
+    models: [local-chat]
+    enabled: [local-chat]
+    stream_enabled: [local-chat]
+  external:
+    adapter: gemini
+    base_url: https://generativelanguage.googleapis.com/v1beta
+    auth_header: x-goog-api-key
+    secret_file: ./provider.key
+    max_inflight: 2
+    models: [example-gemini-model]
+    enabled: []
+    stream_enabled: []
+clients:
+  demo:
+    key_file: ./client.key
+    allow: [local-chat]

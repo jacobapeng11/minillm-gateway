@@ -1,0 +1,23 @@
+# Local config and credentials
+*.key
+*.pem
+*.pfx
+*.crt
+*.env
+.env*
+*.yaml
+*.yml
+!gateway.example.yaml
+!.github/workflows/ci.yml
+secrets/
+private/
+*.log
+*.jsonl
+*.json
+*.out
+*.exe
+*.test
+bin/
+dist/
+gateway
+minillm-gateway
