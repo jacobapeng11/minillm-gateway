@@ -2,6 +2,8 @@
 
 [项目首页](../README.md) · [部署复盘](field-notes.md) · [独立架构图，下载 HTML 后打开](architecture.html) · [基准数据](../benchmarks/README.md)
 
+[后续调度实验](scheduling.md)记录了在同一批卡上改变共享方式的收益和代价。
+
 这份记录对应 2026-12-22 的一套异构部署。为了方便复用，以下用资源组代号描述节点。模型名、请求预算、能否出网和必需能力是路由的四个输入。
 
 ```mermaid

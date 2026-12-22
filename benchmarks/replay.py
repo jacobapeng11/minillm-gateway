@@ -26,7 +26,7 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def jobs(clients, model, seed, qwen):
+def jobs(clients, model, seed, qwen, hr_rows=191, shared_fixture=False):
     for group, count in zip(GROUPS, MIX[clients]):
         for i in range(count):
             if group == "quick":
@@ -34,7 +34,10 @@ def jobs(clients, model, seed, qwen):
                 codes = ["OK"]
             else:
                 domain, base, rows = SPECS[group]
-                messages, codes = make_messages(domain, base + i + seed, rows)
+                if group == "hr":
+                    rows = hr_rows
+                material_seed = base + seed + (0 if shared_fixture else i)
+                messages, codes = make_messages(domain, material_seed, rows)
                 nonce = hashlib.sha256(f"{group}-{i}-{seed}".encode()).hexdigest()[:12]
                 messages[0]["content"] = f"核验批次 {nonce}。" + messages[0]["content"]
             body = dict(model=model, messages=messages, stream=True, temperature=0,
@@ -120,6 +123,10 @@ def main():
     parser.add_argument("--model", default="qwen4-35b-a3b")
     parser.add_argument("--qwen", action="store_true", help="disable thinking via chat_template_kwargs")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--hr-rows", type=int, default=191, choices=(191, 262),
+                        help="synthetic HR records per request. Check actual input tokens on your backend")
+    parser.add_argument("--shared-fixture", action="store_true",
+                        help="reuse each group’s source material, keeping per-request batch prefixes")
     parser.add_argument("--timeout", type=int, default=360, help="socket timeout, seconds")
     parser.add_argument("--base-url", help="OpenAI-compatible local test endpoint ending in /v1")
     parser.add_argument("--csv", help="new output file, no overwrites")
@@ -127,7 +134,8 @@ def main():
     args = parser.parse_args()
     if not 0 <= args.seed <= 999999 or args.timeout <= 0:
         parser.error("expected a seed in 0..999999 and a positive timeout")
-    tasks = list(jobs(args.clients, args.model, args.seed, args.qwen))
+    tasks = list(jobs(args.clients, args.model, args.seed, args.qwen,
+                      hr_rows=args.hr_rows, shared_fixture=args.shared_fixture))
     print("Plan", dict(zip(GROUPS, MIX[args.clients])), "bytes", sum(len(t[3]) for t in tasks))
     if not args.run:
         print("Preview only. No network requests made.")
