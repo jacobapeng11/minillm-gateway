@@ -152,11 +152,37 @@ python -m scheduler serve .runtime/scheduler.toml
 | `short-a`、`short-c` | `interactive = true` 专用短问答。前者禁止保护类请求，后者允许。健康且符合能力的专用副本满载时排队，全部不适用或离线时才回退到其他合格的短文副本 |
 | `short-b`、`short-d`、`short-e` | 通用中等长度文本副本。支持普通和受保护文本 |
 | `guarded` | `shared = true` 分时处理受保护的中等长度请求和长文。两类任务互斥，必须走普通推理后端的长文等候期间不再补入中等请求。取消或完成后重新调度 |
-| `ada-a`、`ada-b`、`dual-d`、`dual-mix` | `lookup_only = true` 和 `fast_lookup = true`，用于通过策略检查的长文检索。超长文优先使用这些检索副本，减少与共享卡组争用 |
+| `ada-a`、`ada-b`、`dual-d`、`dual-mix` | `lookup_only = true` 和 `fast_lookup = true`，用于通过策略检查的长文检索。后两组还可按函数白名单处理工具请求。超长文优先使用这些检索副本，减少与共享卡组争用 |
 | `t4-a`、`t4-b`、`t4-c` | 仅 `lookup_only = true`，在能力和窗口允许时承担检索溢出 |
 | `features` | 独立的专用能力通道。请按实际验证结果填写能力列表 |
 
 生成的网关配置与调度器使用相同的公开模型别名，集群模板为 `qwen4-35b-a3b`。访问凭据由初始化命令随机生成，网关与调度器使用不同文件。按第 2 节验证时将请求中的 `local-chat` 换成集群别名。后端凭据用 `api_key_file` 或 `api_key_env` 单独提供。
+
+### 会话亲和、工具回填和思考
+
+集群模板启用以下设置。已有配置省略这些参数时保留原先的后端思考默认值，关闭亲和与工具例外。单机模板可按需加入。
+
+```toml
+# 在第一个表头之前设置
+default_thinking_off = true
+
+[affinity]
+enabled = true
+capacity = 4096
+ttl_s = 900
+tool_handoff_s = 1.5
+user_fallback = true
+prompt_fallback = true
+```
+
+- 每个对话用一个随机的 `X-Session-ID`，同一会话的工具回填与后续轮次保持一致，最多 256 字节。Go 入口只向 IP 为回环地址的 OpenAI 后端转发带账户标识参与计算的摘要。跨主机部署可让受信代理传递该头，或用请求体中的 `user` 传不含个人信息的对话标识。网关不会替调用方存取对话历史。
+- 未传会话头时，可依次启用 `user` 与首条用户文本回退。文本至少 32 个字符，取前 4096 个字符。公共开场白、同一账号的不同对话可能被分到同一副本。多租户建议关闭两种回退，由可信入口添加租户隔离的会话标识。亲和提示不能用来鉴权。
+- 调度进程用随机密钥计算摘要，在内存保存副本引用和到期时间。正常完成后刷新绑定，达到容量时淘汰最早写入或刷新的记录。重启清空，多进程各自维护，建议让入口稳定选择同一调度进程。KV 仍在推理引擎上，副本相同也可能发生缓存淘汰。请保留相同的工具列表、模板和历史前缀，动态时间戳放到尾部。
+- 长文以 `finish_reason=tool_calls` 结束后，短暂为对应会话留出一个长文名额，计时从流正常结束开始。回填、到期或重新调度后释放。设为 0 可关闭预留，最大 3 秒且不能超过 TTL。若工具执行慢，优先查看实际命中和排队时长。健康、上下文、KV 预算、能力和短问答隔离仍优先。
+- 在 `lookup_only` 节点设置 `capabilities = ["text", "tools"]` 和 `tool_allowlist = ["lookup_record"]` 可接收指定函数。请求中所有函数都必须被允许，需同时支持工具和思考、图片或结构化输出时不走这个例外。`["*"]` 允许所有具名函数，只适用于已验证原生工具协议的端点。回填继续带原始 tools、assistant 的 tool_calls 和对应 tool_call_id。工具由应用鉴权和执行。
+- 节点可选 `tool_system_note`（不超过 1024 字符，默认空）。集群模板的两组双卡示范了通用格式提示。请求含 tools 时追加到首条纯文本系统消息，缺少系统消息时插入一条。首条为 developer 或非纯文本系统消息时保持原样。分词和生成使用同一版本的消息。若应用要求系统指令逐字透传，将此项留空。提示只影响模型生成，不修改输出或调用参数。
+- 启用默认关闭后，显式传 `"chat_template_kwargs":{"enable_thinking":true,"reasoning_effort":"low"}` 可选用支持思考的副本，也支持顶层 `enable_thinking`。显式思考档位会请求思考，`off` 和 `none` 关闭。矛盾的开关返回 400。实际档位受模型模板限制。
+- 用鉴权后的 `GET /status` 检查 `affinity.sessions`、`pending_handoffs` 和 `events`。其中 `same_replica`、`fallback` 统计已知会话被调度到原副本或其他副本的次数。引擎的缓存命中率要单独按 token 统计，详见[五轮实测](../docs/agent-affinity.md)。
 
 ### 参数怎么调
 
@@ -193,7 +219,7 @@ python -m scheduler serve .runtime/scheduler.toml
 1. 确认公开模型名，校验正整数输出预算。未指定时取 `default_output`，同时指定两个输出上限时必须一致。每个请求只支持一个候选。
 2. 识别 `text`、`tools`、`structured`、`thinking`、`vision`、`audio` 和 `other`。只让声明了所有必要能力的节点参与。专用通道由 `feature_routes` 选择。配置标签不能给后端增加能力。
 3. 计算输入和输出之和。≤ `split_at` 进入 short，≤ `extended_after` 进入 long，其余进入 extended。长文另加 `safety_tokens`，总预留不超过全局窗口。是否接受还要检查节点窗口和可用预算。启用 256K 时同时调整 `context_limit`、`lane_limits.extended`、`waiting_limits.extended` 与节点的 `context`、`budget`、`extended_limit`。
-4. 排除超额副本，按 `(活跃数 + 1) / 权重` 从小到大选取。相同分值时优先用加入本次请求后预算占比更低的节点。长文可独立设置 `large_weight`，保护类可设置 `guarded_weight`。
+4. 排除超额副本。启用亲和后优先选择仍在候选集内的原副本，否则按 `(活跃数 + 1) / 权重` 从小到大选取。相同分值时优先用加入本次请求后预算占比更低的节点。长文可独立设置 `large_weight`，保护类可设置 `guarded_weight`。
 5. 无空位就进有界队列。开启 `prioritize_short` 后，先取能执行的短请求，较小预算优先。基础模式启用超长预留时优先处理达到 `very_long_min_tokens` 的请求。集群模式另按上表对久等的受保护长文排序。保持全局与单节点上限，无法接单的队首不会阻挡其他合格节点。
 6. 整个流式响应期间持有名额。取消、超时和正常结束都会释放。开始生成后不重放请求。JSON 和 SSE 中的模型名统一改成公开别名，工具参数及工具调用 ID 保留。上游中途断流会关闭连接，不补写结束标记。
 

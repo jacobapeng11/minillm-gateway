@@ -6,6 +6,8 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 import time
 
+from .affinity import Affinity
+
 LONG = ("long", "extended")
 
 
@@ -33,6 +35,8 @@ class Node:
     tokenizer_group: str = ""
     capabilities: tuple[str, ...] = ("text",)
     lookup_only: bool = False
+    tool_allowlist: list = field(default_factory=list)
+    tool_system_note: str = ""
     interactive: bool = False
     shared: bool = False
     fast_lookup: bool = False
@@ -111,6 +115,8 @@ class Ticket:
     deferred: bool = False
     allowed: frozenset = field(default_factory=frozenset)
     prefer_lookup: bool = False
+    session: bytes | None = None
+    preferred: Node | None = None
     revisit_at: float | None = None
     timer: asyncio.TimerHandle | None = None
 
@@ -127,6 +133,7 @@ class QueueUnavailable(Exception):
 class Pool:
     def __init__(self, settings):
         self.nodes = [Node(**item) for item in settings["nodes"]]
+        self.affinity = Affinity(settings.get("affinity", {}))
         self.scheduling = settings.get("scheduling", {"enabled": False})
         self.tuned = self.scheduling["enabled"]
         for n in self.nodes:
@@ -161,6 +168,8 @@ class Pool:
         self.long_active = Counter()
 
     def priority(self, ticket, now):
+        if ticket.session is not None and ticket.session in self.affinity.holds and ticket.lane in LONG:
+            return (0, float("inf"))
         if self.prioritize_short and ticket.lane == "short":
             return (0, ticket.tokens)
         deep = self.very_long(ticket.lane, ticket.tokens)
@@ -176,7 +185,8 @@ class Pool:
     def candidates(self, ticket, now):
         """Filter within the caller's capability and tokenization boundary."""
         lane, tokens, guarded = ticket.lane, ticket.tokens, ticket.guarded
-        eligible = [n for n in self.nodes if n in ticket.allowed and n.eligible(lane, tokens, guarded)]
+        eligible = [n for n in self.nodes if n in ticket.allowed and n.eligible(lane, tokens, guarded)
+                    and self.affinity.available(ticket.session, n, lane)]
         if not self.tuned or not eligible:
             return eligible
         if lane == "short":
@@ -237,7 +247,13 @@ class Pool:
                     weight = entry.guarded_weight
                 return ((sum(entry.active.values()) + 1) / weight, (entry.tokens + tokens) / entry.budget)
 
-            node = min(peers, key=load)
+            node = ticket.preferred if ticket.preferred in peers else min(peers, key=load)
+            if ticket.preferred:
+                matched = node is ticket.preferred
+                self.affinity.events["same_replica" if matched else "fallback"] += 1
+                if matched and ticket.session in self.affinity.holds:
+                    self.affinity.events["handoff_matched"] += 1
+            self.affinity.consume(ticket.session)
             ticket.cancel_timer()
             self.waiting.remove(ticket)
             self.active[lane] += 1
@@ -294,7 +310,7 @@ class Pool:
             self.long_events[band][event] += 1
 
     @asynccontextmanager
-    async def acquire(self, lane, tokens, guarded=False, allowed=None, *, lookup=None):
+    async def acquire(self, lane, tokens, guarded=False, allowed=None, *, lookup=None, session=None):
         """Hold slots and KV budget until the response closes, including streaming."""
         allowed = frozenset(self.nodes if allowed is None else allowed)
         if lookup is None:
@@ -307,9 +323,11 @@ class Pool:
             self.record_event(lane, tokens, "unavailable")
             raise QueueUnavailable
 
+        preferred = self.affinity.lookup(session)
         delay = 0.0
         fast = [n for n in capable if n.guarded_short_head_start_s or n.shared]
         if (guarded and lane == "long" and not self.very_long(lane, tokens)
+                and session not in self.affinity.holds
                 and any(not n.large_active and not n.guarded_short_active for n in fast)):
             delay = self.guarded_long_admission_delay_s
         if delay:
@@ -324,7 +342,8 @@ class Pool:
         # Charge waiting capacity only if the request cannot be started now. This
         # also makes waiting_limit=0 a useful immediate-service-only policy.
         loop = asyncio.get_running_loop()
-        ticket = Ticket(lane, tokens, loop.create_future(), guarded, allowed=allowed)
+        ticket = Ticket(lane, tokens, loop.create_future(), guarded, allowed=allowed,
+                        session=session, preferred=preferred)
         if self.tuned and lookup and self.very_long(lane, tokens):
             ticket.prefer_lookup = (
                 any(n.shared and n.active["short"] for n in self.nodes)
@@ -416,6 +435,7 @@ class Pool:
             "active": dict(self.active),
             "peak": self.peak, "peak_lanes": dict(self.peak_lanes), "waiting": len(self.waiting),
             "large_threshold": self.split_at, "large_limit": self.large_limit,
+            "affinity": self.affinity.status(),
             "large_active": self.large_active, "large_peak": self.large_peak,
             "rejected": self.rejected,
             "replicas": [{"name": node.name, "healthy": node.healthy, "active": dict(node.active),

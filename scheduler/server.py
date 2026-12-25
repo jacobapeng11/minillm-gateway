@@ -9,7 +9,7 @@ import aiohttp
 from aiohttp import web
 
 from .core import Pool, QueueUnavailable
-from .policy import apply_policy, inspect_payload, validate
+from .policy import apply_policy, inspect_payload, thinking_options, tool_exception, validate
 
 
 def error(status, code, message, retry=None):
@@ -20,6 +20,17 @@ def error(status, code, message, retry=None):
 
 def prepare(node, payload):
     body = dict(payload, model=node.model)
+    # Keep this prefix identical for the tool call and result. Never mutate
+    # messages shared with the other candidate tokenizers or change a reply.
+    if node.tool_system_note and payload.get("tools"):
+        messages = payload["messages"]
+        first = messages[0]
+        if first.get("role") == "system":
+            if isinstance(first.get("content"), str):
+                system = dict(first, content=first["content"] + "\n" + node.tool_system_note)
+                body["messages"] = [system, *messages[1:]]
+        elif first.get("role") != "developer":
+            body["messages"] = [{"role": "system", "content": node.tool_system_note}, *messages]
     if node.disable_thinking:
         kwargs = dict(body.get("chat_template_kwargs", {}))
         kwargs.update(enable_thinking=False, reasoning_effort="off")
@@ -27,6 +38,10 @@ def prepare(node, payload):
     effort = body.get("reasoning_effort")
     if isinstance(effort, str) and effort in node.effort_map:
         body["reasoning_effort"] = node.effort_map[effort]
+    template = body.get("chat_template_kwargs", {})
+    effort = template.get("reasoning_effort")
+    if isinstance(effort, str) and effort in node.effort_map:
+        body["chat_template_kwargs"] = dict(template, reasoning_effort=node.effort_map[effort])
     return body
 
 
@@ -44,6 +59,7 @@ async def relay_sse(response, out, alias, limit):
     lines = []
     size = 0
     seen = False
+    tool_call = False
     async for chunk in response.content.iter_any():
         pending.extend(chunk)
         start = 0
@@ -68,9 +84,10 @@ async def relay_sse(response, out, alias, limit):
                         raise ValueError("missing completion")
                     await out.write(b"data: [DONE]\n\n")
                     await out.write_eof()
-                    return
+                    return tool_call
                 item = rewrite(json.loads(event), alias)
                 seen |= bool(item.get("choices"))
+                tool_call |= any(c.get("finish_reason") == "tool_calls" for c in item.get("choices") or [])
                 data = json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode()
                 await out.write(b"data: " + data + b"\n\n")
         del pending[:start]
@@ -206,6 +223,7 @@ class Scheduler:
             body = await request.read()
             payload = json.loads(body)
             output = validate(payload, self.cfg["default_output"])
+            thinking_options(payload, self.cfg["default_thinking_off"])
         except (ValueError, UnicodeError, RecursionError):
             return error(400, "invalid_request_error", "Invalid messages, template, stream or output limit")
         except web.HTTPRequestEntityTooLarge:
@@ -223,15 +241,17 @@ class Scheduler:
         guarded, lookup = apply_policy(payload, self.cfg["policy"], required, texts)
         del texts
         media = bool(required.intersection({"vision", "audio", "other"}))
+        exceptions = {n for n in self.pool.nodes if tool_exception(n, payload, required)}
         compatible = [n for n in self.pool.nodes if required.issubset(n.capabilities)
-                      and (not guarded or n.allow_guarded) and (not n.lookup_only or lookup)
+                      and (not guarded or n.allow_guarded) and (not n.lookup_only or lookup or n in exceptions)
                       and not (n.disable_thinking and "thinking" in required)]
         if not compatible:
             return error(400, "unsupported_capability", "No configured replica supports this request")
         groups = {}
         for node in compatible:
             if node.healthy:
-                group = (node.tokenizer_group or node.name, node.backend, node.disable_thinking)
+                group = (node.tokenizer_group or node.name, node.backend, node.disable_thinking,
+                         node.tool_system_note)
                 groups.setdefault(group, []).append(node)
         if not groups:
             return error(503, "upstream_unavailable", "No compatible replica is healthy")
@@ -267,7 +287,9 @@ class Scheduler:
             return error(503, "upstream_unavailable", "No healthy replica can serve this tier")
         start = time.monotonic()
         try:
-            async with self.pool.acquire(lane, reserve, guarded, usable, lookup=lookup) as node:
+            session = self.pool.affinity.key(request.headers, payload)
+            async with self.pool.acquire(lane, reserve, guarded, usable, lookup=lookup or bool(exceptions),
+                                         session=session) as node:
                 waited = time.monotonic() - start
                 return await self.forward(request, node, payload, lane, reserve, waited)
         except QueueUnavailable:
@@ -301,13 +323,17 @@ class Scheduler:
                     out = web.StreamResponse(headers=response_headers)
                     out.content_type = "text/event-stream"
                     await out.prepare(request)
-                    await relay_sse(res, out, self.model, self.body_limit)
+                    tool_call = await relay_sse(res, out, self.model, self.body_limit)
                     result = out
                 else:
                     content = rewrite(await res.json(), self.model)
                     if not content.get("choices"):
                         raise ValueError("invalid completion")
+                    tool_call = any(c.get("finish_reason") == "tool_calls" for c in content["choices"])
                     result = web.json_response(content, headers=response_headers)
+                affinity = self.pool.affinity
+                affinity.remember(affinity.key(request.headers, payload), node,
+                                  tool_call and lane in ("long", "extended"), self.pool.dispatch)
                 record("completed")
                 return result
         except asyncio.CancelledError:

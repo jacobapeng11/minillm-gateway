@@ -79,6 +79,24 @@ class HTTPTests(unittest.IsolatedAsyncioTestCase):
         payload = {"model": "local-chat", "messages": [{"role": "user", "content": "hi"}]}
         return await self.client.post("/v1/chat/completions", json=payload | updates, headers=self.headers)
 
+    async def test_affinity_and_thinking(self):
+        await self.start(caps=["text", "thinking"], default_thinking_off=True, affinity={"enabled": True})
+        self.headers["X-Session-ID"] = "synthetic-thread"
+        self.response = "busy"
+        self.assertEqual((await self.send()).status, 429)
+        self.assertFalse(self.scheduler.pool.affinity.bindings)
+        self.response = "ok"
+        self.assertEqual((await self.send()).status, 200)
+        self.assertFalse(self.replies[-1]["chat_template_kwargs"]["enable_thinking"])
+        self.assertNotIn("X-Session-ID", self.replies[-1])
+        self.assertIn("[DONE]", await (await self.send(stream=True, enable_thinking=True)).text())
+        self.assertTrue(self.replies[-1]["chat_template_kwargs"]["enable_thinking"])
+        self.assertNotIn("enable_thinking", self.replies[-1])
+        self.assertEqual(self.scheduler.pool.affinity.events["same_replica"], 1)
+        self.assertEqual((await self.send(reasoning_effort="low")).status, 200)
+        self.assertTrue(self.replies[-1]["chat_template_kwargs"]["enable_thinking"])
+        self.assertEqual((await self.send(enable_thinking=False, reasoning_effort="low")).status, 400)
+
     async def test_auth_and_alias(self):
         await self.start()
         self.assertEqual((await self.client.get("/status")).status, 401)

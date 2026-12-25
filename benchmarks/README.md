@@ -4,6 +4,26 @@
 
 这批记录包含 17 张 CSV、778 行脱敏数据。目录日期表示汇总版本。各项实验分阶段完成，部分使用了更早的服务配置。表里的 45 道业务题、45 个并发请求和 45 组检索配置是三件不同的事。
 
+## 40K 起步的五轮工具会话
+
+查看[实验设计和结果](../docs/agent-affinity.md)、[逐轮明细](2026-12-25/agent50.csv)和[缓存计数](2026-12-25/cache.csv)。复算不依赖 GPU 或第三方库。
+
+```sh
+python3 benchmarks/agent_summary.py
+```
+
+实际发起负载前，先在独立入口用单个会话验证流式工具调用、返回的模型别名、分词窗口和限流。设置环境变量 `BASE_URL`（含 /v1）、`BENCH_API_KEY`。输出路径必须尚不存在。脚本直连指定地址，使用合成材料，工具仅在名称和参数都严格匹配预期时在本地运行。避免对没有获准压测的服务发起请求。
+
+```sh
+python3 benchmarks/agent_replay.py --model qwen4-35b-a3b --clients 1 --turns 1 --log smoke.jsonl
+python3 benchmarks/agent_replay.py --model qwen4-35b-a3b --clients 50 --turns 5 --log run.jsonl
+```
+
+每轮 50 个线程一起发送，各客户端保留已收到的完整文本历史。每次运行用独立批次标记隔离前缀。不重试失败请求，不执行模型返回的任意函数。日志仅含测量字段、临时关联标识和合成样本号。脚本只可读取上游返回的 usage。复现实验还需在本地按请求标识关联调度日志，按轮采集引擎计数器，检查是否混入其他业务。发布的 CSV 已去掉关联标识和绝对时间。
+
+- `agent50.csv` 每行一个客户端的一轮。tool、answer 分别为工具发起与结果回填，total 为该次 HTTP 耗时（秒），queue_ms 为各次调度等待，空列表示该段未发生或没有观测值。first_s、end_s 都从首次提交计算。拒绝或失败行的 end_s 记录结束等待的时间，不参与成功延迟统计。correct 为工具与答案同时通过严格核验。error 包含异常断流，rejected 仅指 HTTP 429。
+- `cache.csv` 按轮次和副本汇总 prompt 与 hits。counter_delta 取该轮无干扰的引擎计数器差值，usage 汇总每个响应的 cached_tokens。空白表示无法验证，复算时同时排除分子和分母。external 标记同时检测到其他业务流量的时间段。
+
 ## 45 和 50 并发的同机对照
 
 [实验记录](../docs/live-comparison.md)比较了现网基线、开源原配、仅调参和修正组。[330 个请求](2026-12-22/public-vs-live.csv)按 clients 和 profile 区分七轮，均使用 262 行人资材料。correct 采用严格核验规则。拒绝行保留状态码与拒绝耗时，延迟分位数只使用完整流。运行以下命令可复算各组。

@@ -240,6 +240,13 @@ func (s *service) ServeHTTP(out http.ResponseWriter, req *http.Request) {
 	}
 	up.Header.Set("Content-Type", "application/json")
 	up.Header.Set("X-Request-ID", id)
+	// Only send a client-scoped hint to a local OpenAI scheduler.
+	if sid := req.Header.Get("X-Session-ID"); r.conf.Adapter == "openai" &&
+		net.ParseIP(up.URL.Hostname()).IsLoopback() && len(req.Header.Values("X-Session-ID")) == 1 &&
+		len(sid) <= 256 && strings.TrimSpace(sid) != "" {
+		digest := sha256.Sum256([]byte(user.id + "\x00" + sid))
+		up.Header.Set("X-Session-ID", hex.EncodeToString(digest[:]))
+	}
 	if in.Stream {
 		up.Header.Set("Accept", "text/event-stream")
 	}

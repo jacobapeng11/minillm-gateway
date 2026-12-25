@@ -72,6 +72,47 @@ def compile_policy(settings):
     return dict(patterns, enabled=enabled, tail_chars=tail)
 
 
+def thinking_options(payload, default_off):
+    """Normalize explicit overrides before capability checks and tokenization."""
+    opts = payload.get("chat_template_kwargs", {})
+    flags = [s["enable_thinking"] for s in (payload, opts) if "enable_thinking" in s]
+    efforts = [s["reasoning_effort"] for s in (payload, opts) if s.get("reasoning_effort") is not None]
+    if (any(type(v) is not bool for v in flags) or len(set(flags)) > 1 or
+            any(not isinstance(v, str) or not v for v in efforts) or len(set(efforts)) > 1):
+        raise ValueError("invalid thinking settings")
+    forced = efforts[0] not in ("off", "none") if efforts else None
+    if flags and forced is not None and flags[0] != forced:
+        raise ValueError("conflicting thinking settings")
+    if not default_off:
+        return
+    enabled = flags[0] if flags else bool(forced)
+    payload.pop("enable_thinking", None)
+    opts = dict(opts, enable_thinking=enabled)
+    if not enabled:
+        opts.pop("reasoning_effort", None)
+        payload.pop("reasoning_effort", None)
+    payload["chat_template_kwargs"] = opts
+
+
+def tool_exception(node, payload, required):
+    """A lookup worker only gets explicitly enabled, named function tools."""
+    if required != {"tools"} or not node.tool_allowlist:
+        return False
+    tools = payload.get("tools")
+    if not isinstance(tools, list) or not tools:
+        return False
+    names = set()
+    for tool in tools:
+        if not isinstance(tool, dict) or tool.get("type") != "function":
+            return False
+        fn = tool.get("function")
+        name = fn.get("name") if isinstance(fn, dict) else None
+        if not isinstance(name, str) or not name:
+            return False
+        names.add(name)
+    return node.tool_allowlist == ["*"] or names.issubset(node.tool_allowlist)
+
+
 def inspect_payload(payload):
     """Collect capabilities and user text without running full-document policy scans."""
     required = set()

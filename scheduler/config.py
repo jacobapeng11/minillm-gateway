@@ -15,6 +15,7 @@ DEFAULTS = {
     "body_mib": 16, "max_inflight": 128, "default_output": 1024, "safety_tokens": 64,
     "health_interval_s": 10.0, "health_timeout_s": 3.0, "tokenize_timeout_s": 20.0,
     "connect_timeout_s": 4.0, "read_timeout_s": 870.0, "tokenize_parallel": 16,
+    "default_thinking_off": False,
     "expose_routing": False, "feature_routes": ["vision", "audio", "other"],
     "limit": 12, "max_waiting": 128, "context_limit": 131072,
     "split_at": 32768, "extended_after": 131072, "large_limit": 4,
@@ -29,6 +30,7 @@ NODE_DEFAULTS = {
     "backend": "vllm", "health_path": "/v1/models", "lookup_only": False,
     "allow_guarded": True, "capabilities": ["text"], "weight": 1.0,
     "min_request_tokens": 0, "guarded_short_head_start_s": 0.0,
+    "tool_allowlist": [], "tool_system_note": "",
     "disable_thinking": False, "effort_map": {}, "tokenizer_group": "",
     "interactive": False, "shared": False, "fast_lookup": False,
 }
@@ -99,6 +101,13 @@ def parse_node(raw, base):
             and "?" not in n["health_path"], "invalid health path")
     require(n["backend"] in ("vllm", "llama_cpp", "openai"), "unknown backend")
     cap_list(n["capabilities"], "node")
+    note = n["tool_system_note"]
+    require(isinstance(note, str) and len(note) <= 1024 and (not note or "tools" in n["capabilities"]),
+            "invalid tool_system_note")
+    tools = n["tool_allowlist"]
+    require(isinstance(tools, list) and all(isinstance(t, str) and t and len(t) <= 128 for t in tools)
+            and (not tools or ("tools" in n["capabilities"] and n["lookup_only"]))
+            and ("*" not in tools or tools == ["*"]), "invalid lookup worker tool_allowlist")
     require(n["capabilities"], "empty node capabilities")
     require(isinstance(n["tokenizer_group"], str), "invalid tokenizer group")
     for k in ("disable_thinking", "lookup_only", "allow_guarded", "interactive", "shared", "fast_lookup"):
@@ -172,13 +181,24 @@ def load(path, *, demo=False):
 def configure(raw, base, *, demo=False):
     from .policy import compile_policy
     raw = deepcopy(raw)
-    require(not raw.keys() - DEFAULTS.keys() - SECRET - {"nodes", "policy", "scheduling"},
+    require(not raw.keys() - DEFAULTS.keys() - SECRET - {"nodes", "policy", "scheduling", "affinity"},
             "unknown scheduler setting")
     key = secret(raw, base, required=not demo)
     nodes = raw.pop("nodes", [])
     require(isinstance(nodes, list) and nodes, "at least one node is required")
     policy = compile_policy(raw.pop("policy", {}))
     routing = raw.pop("scheduling", {})
+    affinity = raw.pop("affinity", {})
+    hints = dict(enabled=False, capacity=4096, ttl_s=900, tool_handoff_s=0, user_fallback=False,
+                 prompt_fallback=False)
+    require(isinstance(affinity, dict) and affinity.keys() <= hints.keys(), "invalid affinity settings")
+    hints.update(affinity)
+    for key_name in ("enabled", "user_fallback", "prompt_fallback"):
+        require(type(hints[key_name]) is bool, f"invalid affinity.{key_name}")
+    number(hints["capacity"], "capacity", 1, True)
+    number(hints["ttl_s"], "ttl_s", 0.001)
+    number(hints["tool_handoff_s"], "tool_handoff_s")
+    require(hints["tool_handoff_s"] <= min(3, hints["ttl_s"]), "handoff exceeds TTL or 3 seconds")
     cfg = deepcopy(DEFAULTS)
     for k, v in raw.items():
         if isinstance(cfg[k], dict):
@@ -211,5 +231,5 @@ def configure(raw, base, *, demo=False):
     cfg["scheduling"] = scheduling(routing, cfg)
     for k in ("name", "url"):
         require(len({n[k] for n in cfg["nodes"]}) == len(nodes), f"duplicate node {k}")
-    cfg.update(api_key=key, policy=policy)
+    cfg.update(api_key=key, policy=policy, affinity=hints)
     return cfg

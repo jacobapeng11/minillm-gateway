@@ -51,6 +51,33 @@ func call(s *service, method, path, body, key string) *httptest.ResponseRecorder
 func chat(s *service, b string) *httptest.ResponseRecorder {
 	return call(s, "POST", "/v1/chat/completions", b, testKey)
 }
+func TestLocalSessionHint(t *testing.T) {
+	got := make(chan string, 1)
+	s, _ := fixture(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got <- r.Header.Get("X-Session-ID")
+		w.WriteHeader(429)
+	}))
+	send := func(model, sid string) string {
+		body := `{"model":"` + model + `","messages":[{"role":"user","content":"hi"}]}`
+		req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+testKey)
+		req.Header.Set("X-Session-ID", sid)
+		s.ServeHTTP(httptest.NewRecorder(), req)
+		select {
+		case value := <-got:
+			return value
+		default:
+			t.Fatal("no upstream request")
+		}
+		return ""
+	}
+	first := send("local", "thread")
+	if len(first) != 64 || first != send("local", "thread") || first == send("local", "other") ||
+		send("remote", "thread") != "" || send("local", strings.Repeat("x", 257)) != "" {
+		t.Fatal("incorrect routing hint")
+	}
+}
+
 func TestAuthorization(t *testing.T) {
 	s, calls := fixture(t, http.NotFoundHandler())
 	out := call(s, "GET", "/v1/models", "", "bad")

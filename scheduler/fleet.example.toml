@@ -19,6 +19,15 @@ prioritize_short = true
 guarded_long_admission_delay_s = 0.8
 feature_routes = ["vision","audio","structured","other"]
 expose_routing = false
+default_thinking_off = true
+
+[affinity]
+enabled = true
+capacity = 4096
+ttl_s = 900
+tool_handoff_s = 1.5
+user_fallback = true
+prompt_fallback = true
 
 [scheduling]
 enabled = true
@@ -224,6 +233,11 @@ guarded_weight = 3.3
 
 [[nodes]]
 name = "dual-d"
+capabilities = ["text","tools"]
+# Replace with the function names validated on this native worker.
+tool_allowlist = ["lookup_record"]
+# Optional per-replica note. Leave empty for unchanged system prompts.
+tool_system_note = "严格遵守用户要求的输出格式。若用户只需要一个值，直接逐字输出该值本身，保留大小写，不要在值前后添加字段名、冒号、句号、引号、Markdown 或其他文字。"
 fast_lookup = true
 url = "http://dual-d.example.invalid:8080"
 model = "qwen4-35b-a3b"
@@ -242,6 +256,11 @@ guarded_weight = 3.3
 
 [[nodes]]
 name = "dual-mix"
+capabilities = ["text","tools"]
+# Replace with the function names validated on this native worker.
+tool_allowlist = ["lookup_record"]
+# Optional per-replica note. Leave empty for unchanged system prompts.
+tool_system_note = "严格遵守用户要求的输出格式。若用户只需要一个值，直接逐字输出该值本身，保留大小写，不要在值前后添加字段名、冒号、句号、引号、Markdown 或其他文字。"
 fast_lookup = true
 url = "http://dual-mix.example.invalid:8080"
 model = "qwen4-35b-a3b"
