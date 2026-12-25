@@ -254,3 +254,14 @@ python -m unittest discover -s scheduler -t . -v
 ```
 
 测试使用本地模拟后端。真实压测方法见[基准说明](../benchmarks/README.md)。源码按 [配置与校验](config.py)、[路由策略](policy.py)、[准入和队列](core.py)、[HTTP 和后端适配](server.py) 分开维护。
+
+## 长文工具回填与独立预算
+
+[工具池配置样例](tool-pool.example.toml)包含两组 4090 系列、两组双 4080 和三组双 T4 的 llama.cpp 端点，以及一个共享的 vLLM 工具副本。请单独配置实际推理地址、鉴权和经过验证的函数名。保持同一会话的标识稳定，使用受信任的租户隔离标识。样例只允许额外的检索副本接收 lookup_record。上游需要原生支持工具、模板分词与流式回填。
+
+- [affinity] 下的 `reserve_replica = true` 启用严格预留，需要同时启用亲和并设置非零 `tool_handoff_s`。长文工具调用正常结束后，保护原副本的槽位、长文容量和 token 预算。同会话、末条消息角色为 tool 的请求才可以使用该预留。实际执行时仍按完整请求重新计数，不能突破预算或能力限制。相同会话标识只保存一个待回填位置，应用应串行处理一条会话的工具链。
+- `handoff_extra_tokens = 1024` 为工具输出增长留出余量。每份预留不超过副本窗口及预算。超时自动释放并唤醒等待队列。它是调度层的额度，实际 KV 仍由推理引擎控制。
+- 每个节点可以用 `tool_max_tokens` 单独限制工具请求的输入、输出与安全余量之和，默认 0 表示仅按原窗口限制。示例新增路径限制为 49,152，纯文本窗口保持原值。仅在模板、格式要求和 tokenizer 完全一致时共享 tokenizer_group。
+- `/status` 中的 affinity 提供 reserved_tokens、by_replica 和 handoff_started、handoff_matched、handoff_fallback、handoff_expired 计数。若准备扩大等待队列，请一起核对可用运行位、超时、超长文预留与 60 秒内正确交付数量。
+
+[50 人连续五轮容量对照](../docs/tool-reservations.md)

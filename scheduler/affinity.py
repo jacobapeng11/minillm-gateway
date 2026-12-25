@@ -4,6 +4,14 @@ from collections import Counter, OrderedDict
 import hashlib
 import secrets
 import time
+from typing import NamedTuple
+
+
+class Hold(NamedTuple):
+    node: object
+    timer: asyncio.TimerHandle
+    tokens: int
+    lane: str
 
 
 class Affinity:
@@ -12,6 +20,8 @@ class Affinity:
         self.capacity = options.get("capacity", 4096)
         self.lifetime = options.get("ttl_s", 900)
         self.handoff = options.get("tool_handoff_s", 0)
+        self.strict = options.get("reserve_replica", False)
+        self.extra = options.get("handoff_extra_tokens", 0)
         self.fallback = options.get("user_fallback", False)
         self.prompt_fallback = options.get("prompt_fallback", False)
         self.secret = secrets.token_bytes(32)
@@ -45,12 +55,15 @@ class Affinity:
         if key is None:
             return None
         self.prune()
-        node = self.bindings.get(key, (None,))[0]
+        node = self.holds[key].node if key in self.holds else self.bindings.get(key, (None,))[0]
         self.events["known" if node else "new"] += 1
         return node
 
-    def remember(self, key, node, tool_call, dispatch):
+    def remember(self, key, node, tool_call, dispatch, *, tokens=0, lane="long"):
         if key is None:
+            return
+        # A second request with the same hint cannot overwrite a pending tool result.
+        if self.strict and key in self.holds:
             return
         self.prune()
         self.bindings[key] = (node, time.monotonic() + self.lifetime)
@@ -64,22 +77,44 @@ class Affinity:
             loop = asyncio.get_running_loop()
             def release():
                 self.holds.pop(key, None)
+                self.events["handoff_expired"] += 1
                 dispatch()
-            self.holds[key] = (node, loop.call_later(self.handoff, release))
+            budget = min(tokens + self.extra, node.context, node.budget) if self.strict else 0
+            self.holds[key] = Hold(node, loop.call_later(self.handoff, release), budget, lane)
             self.events["handoff_started"] += 1
 
     def consume(self, key):
         hold = self.holds.pop(key, None)
         if hold:
-            hold[1].cancel()
+            hold.timer.cancel()
 
-    def available(self, key, node, lane):
-        if not self.holds or lane not in ("long", "extended"):
+    def available(self, claim, node, lane, tokens=0):
+        if not self.holds:
             return True
-        others = sum(n is node and k != key for k, (n, _) in self.holds.items())
-        return not others or node.large_active + others < node.large_limit
+        pending = [h for k, h in self.holds.items() if h.node is node and k != claim]
+        if not pending:
+            return True
+        large = lane in ("long", "extended")
+        if large and node.large_active + len(pending) >= node.large_limit:
+            return False
+        if not self.strict:
+            return True
+        # Share only surplus capacity. A short request can block a shared long
+        # worker even when there are spare physical slots and sufficient KV.
+        if lane == "short" and node.shared:
+            return False
+        if sum(node.active.values()) + len(pending) >= node.limit:
+            return False
+        if large:
+            limit = node.long_limit if lane == "long" else node.extended_limit
+            if node.active[lane] + sum(h.lane == lane for h in pending) >= limit:
+                return False
+        return node.tokens + tokens + sum(h.tokens for h in pending) <= node.budget
 
     def status(self):
         self.prune()
         return dict(enabled=self.enabled, sessions=len(self.bindings),
-                    pending_handoffs=len(self.holds), events=dict(self.events))
+                    pending_handoffs=len(self.holds), reserve_replica=self.strict,
+                    reserved_tokens=sum(h.tokens for h in self.holds.values()),
+                    by_replica=dict(Counter(h.node.name for h in self.holds.values())),
+                    events=dict(self.events))

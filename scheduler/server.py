@@ -281,6 +281,10 @@ class Scheduler:
             reserve = min(cfg["context_limit"], raw + cfg["safety_tokens"])
         else:
             reserve = raw
+        if "tools" in required:
+            usable = {n: c for n, c in usable.items() if not n.tool_max_tokens or reserve <= n.tool_max_tokens}
+            if not usable:
+                return error(400, "context_length_exceeded", "Request exceeds configured tool windows")
         if not any(n.supports(lane, reserve, guarded) for n in usable):
             if not any(reserve <= min(n.context, n.budget) for n in usable):
                 return error(400, "context_length_exceeded", "No room for the configured safety margin")
@@ -289,7 +293,8 @@ class Scheduler:
         try:
             session = self.pool.affinity.key(request.headers, payload)
             async with self.pool.acquire(lane, reserve, guarded, usable, lookup=lookup or bool(exceptions),
-                                         session=session) as node:
+                                         session=session,
+                                         tool_result=payload["messages"][-1].get("role") == "tool") as node:
                 waited = time.monotonic() - start
                 return await self.forward(request, node, payload, lane, reserve, waited)
         except QueueUnavailable:
@@ -333,7 +338,8 @@ class Scheduler:
                     result = web.json_response(content, headers=response_headers)
                 affinity = self.pool.affinity
                 affinity.remember(affinity.key(request.headers, payload), node,
-                                  tool_call and lane in ("long", "extended"), self.pool.dispatch)
+                                  tool_call and lane in ("long", "extended"), self.pool.dispatch,
+                                  tokens=reserve, lane=lane)
                 record("completed")
                 return result
         except asyncio.CancelledError:

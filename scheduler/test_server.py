@@ -79,6 +79,17 @@ class HTTPTests(unittest.IsolatedAsyncioTestCase):
         payload = {"model": "local-chat", "messages": [{"role": "user", "content": "hi"}]}
         return await self.client.post("/v1/chat/completions", json=payload | updates, headers=self.headers)
 
+    async def test_tool_window_includes_generation_and_safety(self):
+        await self.start(caps=["text", "tools"], safety_tokens=20)
+        worker = self.scheduler.pool.nodes[0]
+        worker.tool_max_tokens = 45000
+        tools = [{"type": "function", "function": {"name": "read"}}]
+        self.count = 44970
+        self.assertEqual((await self.send(tools=tools)).status, 200)
+        self.count += 1
+        self.assertEqual((await self.send(tools=tools)).status, 400)
+        self.assertEqual((await self.send()).status, 200)
+
     async def test_affinity_and_thinking(self):
         await self.start(caps=["text", "thinking"], default_thinking_off=True, affinity={"enabled": True})
         self.headers["X-Session-ID"] = "synthetic-thread"

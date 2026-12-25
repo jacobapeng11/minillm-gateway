@@ -86,6 +86,9 @@ class ReplayData(unittest.TestCase):
                 places=2,
             )
 
+    def test_reservations(self):
+        self.check_folder(ROOT / "2026-12-26")
+
     def test_higress(self):
         folder = ROOT / "2026-12-25" / "higress"
         self.check_folder(folder)

@@ -1,0 +1,318 @@
+# Anonymous reference fleet. Replace every .invalid address and check model IDs.
+# One API alias, 13 text replicas and one separate feature replica.
+host = "127.0.0.1"
+port = 8000
+model = "qwen4-35b-a3b"
+api_key_file = "scheduler.key"
+limit = 36
+large_limit = 12
+lane_limits = {short=20, long=12, extended=0, features=4}
+waiting_limits = {short=64, long=42, extended=0, features=12}
+waiting_timeouts = {short=60, long=115, extended=230, features=45}
+split_at = 32768
+context_limit = 131072
+extended_after = 131072
+safety_tokens = 64
+very_long_min_tokens = 92160
+very_long_wait_reserve = 4
+prioritize_short = true
+guarded_long_admission_delay_s = 0.8
+feature_routes = ["vision","audio","structured","other"]
+expose_routing = false
+default_thinking_off = true
+
+[affinity]
+enabled = true
+capacity = 4096
+ttl_s = 900
+tool_handoff_s = 3.0
+reserve_replica = true
+handoff_extra_tokens = 1024
+user_fallback = true
+prompt_fallback = true
+
+[scheduling]
+enabled = true
+interactive_cutoff = 2048
+upper_mid_start = 24577
+tokenize_grace_bytes = 16384
+tokenize_grace_s = 0.16
+slow_after_s = 30
+slow_retry_s = 32
+avoid_second_after_s = 38
+guarded_lead_s = 4
+
+[policy]
+enabled = true
+tail_chars = 320
+# Optional regex overrides: finance, hr, exclude, lookup_domain, approved, lookup, decision.
+
+[[nodes]]
+name = "guarded"
+url = "http://guarded.example.invalid:8080"
+model = "qwen3.8-27b"
+backend = "vllm"
+# api_key_env = "GUARDED_TOKEN"
+context = 131072
+limit = 8
+budget = 205000
+shared = true
+weight = 18
+large_weight = 7
+short_limit = 4
+large_limit = 2
+long_limit = 2
+tokenizer_group = "dense"
+capabilities = ["text","tools","thinking"]
+effort_map = {high="xhigh"}
+
+[[nodes]]
+name = "short-a"
+interactive = true
+url = "http://short-a.example.invalid:8080"
+model = "qwen3.8-27b"
+backend = "vllm"
+# api_key_env = "SHORT_A_TOKEN"
+context = 32768
+limit = 8
+budget = 650000
+weight = 7
+large_limit = 0
+long_limit = 0
+tokenizer_group = "dense"
+capabilities = ["text","tools","thinking"]
+effort_map = {high="xhigh"}
+allow_guarded = false
+
+[[nodes]]
+name = "short-b"
+url = "http://short-b.example.invalid:8080"
+model = "qwen3.8-27b"
+backend = "vllm"
+# api_key_env = "SHORT_B_TOKEN"
+context = 32768
+limit = 4
+budget = 300000
+weight = 4
+large_limit = 0
+long_limit = 0
+tokenizer_group = "dense"
+capabilities = ["text","tools","thinking"]
+effort_map = {high="xhigh"}
+
+[[nodes]]
+name = "short-c"
+interactive = true
+url = "http://short-c.example.invalid:8080"
+model = "qwen3.8-27b"
+backend = "vllm"
+# api_key_env = "SHORT_C_TOKEN"
+context = 32768
+limit = 4
+budget = 131072
+weight = 3
+large_limit = 0
+long_limit = 0
+tokenizer_group = "dense"
+capabilities = ["text","tools","thinking"]
+effort_map = {high="xhigh"}
+
+[[nodes]]
+name = "short-d"
+url = "http://short-d.example.invalid:8080"
+model = "qwen3.8-27b"
+backend = "vllm"
+# api_key_env = "SHORT_D_TOKEN"
+context = 32768
+limit = 6
+budget = 131072
+weight = 4
+large_limit = 0
+long_limit = 0
+tokenizer_group = "dense"
+capabilities = ["text","tools","thinking"]
+effort_map = {high="xhigh"}
+
+[[nodes]]
+name = "short-e"
+url = "http://short-e.example.invalid:8080"
+model = "qwen3.8-27b"
+backend = "vllm"
+# api_key_env = "SHORT_E_TOKEN"
+context = 32768
+limit = 4
+budget = 131072
+weight = 3
+large_limit = 0
+long_limit = 0
+tokenizer_group = "dense"
+capabilities = ["text","tools","thinking"]
+effort_map = {high="xhigh"}
+
+[[nodes]]
+name = "t4-a"
+url = "http://t4-a.example.invalid:8080"
+model = "qwen4-35b-a3b"
+backend = "llama_cpp"
+capabilities = ["text","tools"]
+tool_allowlist = ["lookup_record"]
+tool_max_tokens = 49152
+tool_system_note = "严格遵守用户要求的输出格式。若用户只需要一个值，直接逐字输出该值本身，保留大小写，不要在值前后添加字段名、冒号、句号、引号、Markdown 或其他文字。"
+# api_key_env = "T4_A_TOKEN"
+context = 65536
+limit = 1
+budget = 65536
+weight = 0.1
+guarded_weight = 0.65
+min_request_tokens = 32769
+short_limit = 0
+lookup_only = true
+disable_thinking = true
+tokenizer_group = "moe-q4k"
+
+[[nodes]]
+name = "t4-b"
+url = "http://t4-b.example.invalid:8080"
+model = "qwen4-35b-a3b"
+backend = "llama_cpp"
+capabilities = ["text","tools"]
+tool_allowlist = ["lookup_record"]
+tool_max_tokens = 49152
+tool_system_note = "严格遵守用户要求的输出格式。若用户只需要一个值，直接逐字输出该值本身，保留大小写，不要在值前后添加字段名、冒号、句号、引号、Markdown 或其他文字。"
+# api_key_env = "T4_B_TOKEN"
+context = 65536
+limit = 1
+budget = 65536
+weight = 0.1
+guarded_weight = 0.65
+min_request_tokens = 32769
+short_limit = 0
+lookup_only = true
+disable_thinking = true
+tokenizer_group = "moe-q4k"
+
+[[nodes]]
+name = "t4-c"
+url = "http://t4-c.example.invalid:8080"
+model = "qwen4-35b-a3b"
+backend = "llama_cpp"
+capabilities = ["text","tools"]
+tool_allowlist = ["lookup_record"]
+tool_max_tokens = 49152
+tool_system_note = "严格遵守用户要求的输出格式。若用户只需要一个值，直接逐字输出该值本身，保留大小写，不要在值前后添加字段名、冒号、句号、引号、Markdown 或其他文字。"
+# api_key_env = "T4_C_TOKEN"
+context = 65536
+limit = 1
+budget = 65536
+weight = 0.1
+guarded_weight = 0.65
+min_request_tokens = 32769
+short_limit = 0
+lookup_only = true
+disable_thinking = true
+tokenizer_group = "moe-q4k"
+
+[[nodes]]
+name = "ada-a"
+fast_lookup = true
+url = "http://ada-a.example.invalid:8080"
+model = "qwen4-35b-a3b"
+backend = "llama_cpp"
+capabilities = ["text","tools"]
+tool_allowlist = ["lookup_record"]
+tool_max_tokens = 49152
+tool_system_note = "严格遵守用户要求的输出格式。若用户只需要一个值，直接逐字输出该值本身，保留大小写，不要在值前后添加字段名、冒号、句号、引号、Markdown 或其他文字。"
+# api_key_env = "ADA_A_TOKEN"
+context = 131072
+limit = 2
+budget = 262144
+weight = 22
+min_request_tokens = 32769
+short_limit = 0
+lookup_only = true
+disable_thinking = true
+tokenizer_group = "moe-q4k"
+guarded_weight = 3.3
+
+[[nodes]]
+name = "ada-b"
+fast_lookup = true
+url = "http://ada-b.example.invalid:8080"
+model = "qwen4-35b-a3b"
+backend = "llama_cpp"
+capabilities = ["text","tools"]
+tool_allowlist = ["lookup_record"]
+tool_max_tokens = 49152
+tool_system_note = "严格遵守用户要求的输出格式。若用户只需要一个值，直接逐字输出该值本身，保留大小写，不要在值前后添加字段名、冒号、句号、引号、Markdown 或其他文字。"
+# api_key_env = "ADA_B_TOKEN"
+context = 131072
+limit = 1
+budget = 131072
+weight = 20
+min_request_tokens = 32769
+short_limit = 0
+lookup_only = true
+disable_thinking = true
+tokenizer_group = "moe-q4k"
+guarded_weight = 3.3
+
+[[nodes]]
+name = "dual-d"
+capabilities = ["text","tools"]
+# Replace with the function names validated on this native worker.
+tool_allowlist = ["lookup_record"]
+# Optional per-replica note. Leave empty for unchanged system prompts.
+tool_system_note = "严格遵守用户要求的输出格式。若用户只需要一个值，直接逐字输出该值本身，保留大小写，不要在值前后添加字段名、冒号、句号、引号、Markdown 或其他文字。"
+fast_lookup = true
+url = "http://dual-d.example.invalid:8080"
+model = "qwen4-35b-a3b"
+backend = "llama_cpp"
+# api_key_env = "DUAL_D_TOKEN"
+context = 131072
+limit = 2
+budget = 262144
+weight = 31
+min_request_tokens = 32769
+short_limit = 0
+lookup_only = true
+disable_thinking = true
+tokenizer_group = "moe-q4k"
+guarded_weight = 3.3
+
+[[nodes]]
+name = "dual-mix"
+capabilities = ["text","tools"]
+# Replace with the function names validated on this native worker.
+tool_allowlist = ["lookup_record"]
+# Optional per-replica note. Leave empty for unchanged system prompts.
+tool_system_note = "严格遵守用户要求的输出格式。若用户只需要一个值，直接逐字输出该值本身，保留大小写，不要在值前后添加字段名、冒号、句号、引号、Markdown 或其他文字。"
+fast_lookup = true
+url = "http://dual-mix.example.invalid:8080"
+model = "qwen4-35b-a3b"
+backend = "llama_cpp"
+# api_key_env = "DUAL_MIX_TOKEN"
+context = 131072
+limit = 2
+budget = 262144
+weight = 32
+min_request_tokens = 32769
+short_limit = 0
+lookup_only = true
+disable_thinking = true
+tokenizer_group = "moe-q4k"
+guarded_weight = 3.3
+
+[[nodes]]
+name = "features"
+url = "http://features.example.invalid:8080"
+model = "qwen4-35b-a3b"
+backend = "llama_cpp"
+# api_key_env = "FEATURES_TOKEN"
+context = 16384
+limit = 4
+budget = 65536
+weight = 1
+capabilities = ["vision","structured","other","tools","thinking"]
+short_limit = 0
+long_limit = 0
+large_limit = 0

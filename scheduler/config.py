@@ -30,7 +30,7 @@ NODE_DEFAULTS = {
     "backend": "vllm", "health_path": "/v1/models", "lookup_only": False,
     "allow_guarded": True, "capabilities": ["text"], "weight": 1.0,
     "min_request_tokens": 0, "guarded_short_head_start_s": 0.0,
-    "tool_allowlist": [], "tool_system_note": "",
+    "tool_allowlist": [], "tool_system_note": "", "tool_max_tokens": 0,
     "disable_thinking": False, "effort_map": {}, "tokenizer_group": "",
     "interactive": False, "shared": False, "fast_lookup": False,
 }
@@ -120,6 +120,9 @@ def parse_node(raw, base):
         n.setdefault(k, 0 if k == "extended_limit" else n["limit"])
         number(n[k], k, 0, True)
         require(n[k] <= n["limit"], f"{k} exceeds node limit")
+    number(n["tool_max_tokens"], "tool_max_tokens", integer=True)
+    require(n["tool_max_tokens"] <= n["context"] and (not n["tool_max_tokens"] or "tools" in n["capabilities"]),
+            "invalid tool_max_tokens")
     n.setdefault("budget", n["limit"] * n["context"])
     for k in ("budget", "short_max_tokens", "guarded_short_max_tokens"):
         if k in n:
@@ -190,11 +193,12 @@ def configure(raw, base, *, demo=False):
     routing = raw.pop("scheduling", {})
     affinity = raw.pop("affinity", {})
     hints = dict(enabled=False, capacity=4096, ttl_s=900, tool_handoff_s=0, user_fallback=False,
-                 prompt_fallback=False)
+                 prompt_fallback=False, reserve_replica=False, handoff_extra_tokens=0)
     require(isinstance(affinity, dict) and affinity.keys() <= hints.keys(), "invalid affinity settings")
     hints.update(affinity)
-    for key_name in ("enabled", "user_fallback", "prompt_fallback"):
+    for key_name in ("enabled", "user_fallback", "prompt_fallback", "reserve_replica"):
         require(type(hints[key_name]) is bool, f"invalid affinity.{key_name}")
+    number(hints["handoff_extra_tokens"], "handoff_extra_tokens", integer=True)
     number(hints["capacity"], "capacity", 1, True)
     number(hints["ttl_s"], "ttl_s", 0.001)
     number(hints["tool_handoff_s"], "tool_handoff_s")

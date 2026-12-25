@@ -37,6 +37,7 @@ class Node:
     lookup_only: bool = False
     tool_allowlist: list = field(default_factory=list)
     tool_system_note: str = ""
+    tool_max_tokens: int = 0
     interactive: bool = False
     shared: bool = False
     fast_lookup: bool = False
@@ -115,7 +116,7 @@ class Ticket:
     deferred: bool = False
     allowed: frozenset = field(default_factory=frozenset)
     prefer_lookup: bool = False
-    session: bytes | None = None
+    claim: bytes | None = None
     preferred: Node | None = None
     revisit_at: float | None = None
     timer: asyncio.TimerHandle | None = None
@@ -168,7 +169,7 @@ class Pool:
         self.long_active = Counter()
 
     def priority(self, ticket, now):
-        if ticket.session is not None and ticket.session in self.affinity.holds and ticket.lane in LONG:
+        if ticket.claim is not None and ticket.claim in self.affinity.holds and ticket.lane in LONG:
             return (0, float("inf"))
         if self.prioritize_short and ticket.lane == "short":
             return (0, ticket.tokens)
@@ -186,7 +187,7 @@ class Pool:
         """Filter within the caller's capability and tokenization boundary."""
         lane, tokens, guarded = ticket.lane, ticket.tokens, ticket.guarded
         eligible = [n for n in self.nodes if n in ticket.allowed and n.eligible(lane, tokens, guarded)
-                    and self.affinity.available(ticket.session, n, lane)]
+                    and self.affinity.available(ticket.claim, n, lane, tokens)]
         if not self.tuned or not eligible:
             return eligible
         if lane == "short":
@@ -251,9 +252,11 @@ class Pool:
             if ticket.preferred:
                 matched = node is ticket.preferred
                 self.affinity.events["same_replica" if matched else "fallback"] += 1
-                if matched and ticket.session in self.affinity.holds:
+                if matched and ticket.claim in self.affinity.holds:
                     self.affinity.events["handoff_matched"] += 1
-            self.affinity.consume(ticket.session)
+                elif not matched and ticket.claim in self.affinity.holds:
+                    self.affinity.events["handoff_fallback"] += 1
+            self.affinity.consume(ticket.claim)
             ticket.cancel_timer()
             self.waiting.remove(ticket)
             self.active[lane] += 1
@@ -310,7 +313,7 @@ class Pool:
             self.long_events[band][event] += 1
 
     @asynccontextmanager
-    async def acquire(self, lane, tokens, guarded=False, allowed=None, *, lookup=None, session=None):
+    async def acquire(self, lane, tokens, guarded=False, allowed=None, *, lookup=None, session=None, tool_result=False):
         """Hold slots and KV budget until the response closes, including streaming."""
         allowed = frozenset(self.nodes if allowed is None else allowed)
         if lookup is None:
@@ -324,10 +327,11 @@ class Pool:
             raise QueueUnavailable
 
         preferred = self.affinity.lookup(session)
+        claim = session if tool_result or not self.affinity.strict else None
         delay = 0.0
         fast = [n for n in capable if n.guarded_short_head_start_s or n.shared]
         if (guarded and lane == "long" and not self.very_long(lane, tokens)
-                and session not in self.affinity.holds
+                and claim not in self.affinity.holds
                 and any(not n.large_active and not n.guarded_short_active for n in fast)):
             delay = self.guarded_long_admission_delay_s
         if delay:
@@ -343,7 +347,7 @@ class Pool:
         # also makes waiting_limit=0 a useful immediate-service-only policy.
         loop = asyncio.get_running_loop()
         ticket = Ticket(lane, tokens, loop.create_future(), guarded, allowed=allowed,
-                        session=session, preferred=preferred)
+                        claim=claim, preferred=preferred)
         if self.tuned and lookup and self.very_long(lane, tokens):
             ticket.prefer_lookup = (
                 any(n.shared and n.active["short"] for n in self.nodes)
