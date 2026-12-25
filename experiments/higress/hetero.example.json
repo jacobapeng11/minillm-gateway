@@ -1,0 +1,37 @@
+{
+  "TTLSeconds": 900,
+  "Capacity": 4096,
+  "HandoffMS": 1500,
+  "Nodes": [
+    {
+      "Address": "127.0.0.1:18361",
+      "Weight": 0.34,
+      "Slots": 2,
+      "Context": 131072,
+      "Budget": 205000,
+      "Min": 32769,
+      "Tools": true,
+      "Thinking": true
+    },
+    {
+      "Address": "127.0.0.1:18362",
+      "Weight": 1,
+      "Slots": 2,
+      "Context": 131072,
+      "Budget": 262144,
+      "Min": 32769,
+      "Tools": true,
+      "Thinking": false
+    },
+    {
+      "Address": "127.0.0.1:18363",
+      "Weight": 1,
+      "Slots": 2,
+      "Context": 131072,
+      "Budget": 262144,
+      "Min": 32769,
+      "Tools": true,
+      "Thinking": false
+    }
+  ]
+}

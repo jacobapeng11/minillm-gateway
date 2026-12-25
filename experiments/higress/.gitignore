@@ -1,0 +1,3 @@
+!hetero.example.json
+generated/
+*.wasm
